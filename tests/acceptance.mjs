@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { openAsBlob, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -313,7 +313,37 @@ async function runAcceptanceSuite() {
     assert.equal(wrongScope.status, 401);
     const querySession = await req('GET', `${streamPath}?token=${encodeURIComponent(tokenA)}`);
     assert.equal(querySession.status, 401);
-    console.log('✓ Signed media range, ownership, and scope checks passed');
+    for (const [downloadPath, type] of [
+      [`/api/media/${asset._id}/thumbnail`, /^image\/jpeg/],
+      [`/api/projects/${projectId}/captions.srt`, /^application\/x-subrip/],
+      [`/api/projects/${projectId}/captions.vtt`, /^text\/vtt/],
+      [`/api/exports/${latestExportA._id}/download`, /^video\/mp4/],
+    ]) {
+      const issued = await req('POST', '/api/media-grants', { token: tokenA, body: { path: downloadPath } });
+      assert.equal(issued.status, 200);
+      const response = await fetch(API + downloadPath + '?grant=' + encodeURIComponent(issued.data.grant));
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type') || '', type);
+      await response.body?.cancel();
+    }
+    if (process.env.FRAMENEX_VERIFY_GRANT_EXPIRY === '1') {
+      await new Promise((resolve) => setTimeout(resolve, (ownerGrant.data.expiresIn + 1) * 1000));
+      const rangeRequest = { headers: { Range: 'bytes=32-63' } };
+      const expired = await fetch(`${API}${streamPath}?grant=${grant}`, rangeRequest);
+      assert.equal(expired.status, 401);
+      const renewed = await req('POST', '/api/media-grants', { token: tokenA, body: { path: streamPath } });
+      assert.equal(renewed.status, 200);
+      const seek = await fetch(`${API}${streamPath}?grant=${encodeURIComponent(renewed.data.grant)}`, rangeRequest);
+      assert.equal(seek.status, 206);
+      assert.deepEqual(Buffer.from(await seek.arrayBuffer()), (await fs.readFile(sampleVideoPath)).subarray(32, 64));
+    }
+    console.log('✓ Signed media range, ownership, caption, thumbnail, and export checks passed');
+
+    const beforeRevision = await req('GET', `/api/projects/${projectId}`, { token: tokenA });
+    const edit = { operations: [{ type: 'SET_SEQUENCE_SETTINGS', aspectRatio: '1:1' }],
+      expectedRevision: beforeRevision.data.project.__v ?? 0 };
+    assert.equal((await req('POST', `/api/projects/${projectId}/timeline/ops`, { token: tokenA, body: edit })).status, 200);
+    assert.equal((await req('POST', `/api/projects/${projectId}/timeline/ops`, { token: tokenA, body: edit })).status, 409);
 
     // TEST Q uses the same real video fixture as the multipart path.
     const bytes = await fs.readFile(sampleVideoPath);
@@ -341,7 +371,33 @@ async function runAcceptanceSuite() {
     const replay = await req('POST', sessionPath + '/complete', { token: tokenA });
     assert.equal(replay.status, 201);
     assert.equal(replay.data.asset._id, completed.data.asset._id);
-    console.log('✓ TEST Q (Resumable upload and checksum) passed');
+    const cancelledInit = await req('POST', '/api/media/upload/init', {
+      token: tokenA, body: { filename: 'cancelled.mp4', sizeBytes: bytes.length, sha256: originalSha256, projectId },
+    });
+    assert.equal(cancelledInit.status, 201);
+    const cancelledPath = '/api/media/upload/' + cancelledInit.data.uploadId;
+    assert.equal((await req('DELETE', cancelledPath, { token: tokenA })).status, 204);
+    assert.equal((await req('GET', cancelledPath, { token: tokenA })).status, 404);
+    console.log('✓ TEST Q (Resumable upload, checksum, and cancellation) passed');
+
+    if (process.env.FRAMENEX_VERIFY_LARGE_MULTIPART === '1') {
+      // Append a valid ISO BMFF free box so FFprobe still sees the original playable streams.
+      const largePath = path.join(tmpDir, 'large.mp4');
+      await fs.copyFile(sampleVideoPath, largePath);
+      const paddingBytes = 129 * 1024 * 1024;
+      const header = Buffer.alloc(8);
+      header.writeUInt32BE(paddingBytes, 0);
+      header.write('free', 4);
+      await fs.appendFile(largePath, header);
+      await fs.truncate(largePath, bytes.length + paddingBytes);
+      const largeForm = new FormData();
+      largeForm.append('file', await openAsBlob(largePath, { type: 'video/mp4' }), 'large.mp4');
+      largeForm.append('projectId', projectId);
+      const large = await req('POST', '/api/media/upload', { token: tokenA, formData: largeForm });
+      assert.equal(large.status, 201);
+      assert.equal(large.data.asset.sizeBytes, bytes.length + paddingBytes);
+      console.log('✓ Multipart upload larger than 128 MiB passed');
+    }
 
     console.log('\nALL MANDATORY ACCEPTANCE TESTS (A-H) PASSED!', timings);
   } finally {

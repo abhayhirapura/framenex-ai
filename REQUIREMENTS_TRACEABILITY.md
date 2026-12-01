@@ -5,7 +5,7 @@ Status reflects the complete requirement. The evidence column records limitation
 | ID | Requirement | Status | Implementation | Dependencies and providers | Tests | Evidence and remaining work | Git |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | F01 | Security and existing bug fixes | PARTIALLY_IMPLEMENTED | apps/api/src; apps/web/src; packages/timeline-engine/src/index.ts | MongoDB, Redis | J, Q, T | Local grant, upload and timing regressions passed. Live acceptance, snapshot consistency and remaining security work are open. | 13b6a02 + follow-up |
-| F02 | Genuine autonomous AI Director | PARTIALLY_IMPLEMENTED | packages/ai-engine/src/director.ts; apps/api/src/routes/ai.routes.ts | Configured LLM, MongoDB | B, C, I | Bounded clip and conversation context and reviewed-plan revision binding landed. Live provider and execution lifecycle pending. | 13b6a02 + follow-up |
+| F02 | Genuine autonomous AI Director | PARTIALLY_IMPLEMENTED | packages/ai-engine/src/director.ts; apps/api/src/services/aiEdit.ts; apps/worker/src/index.ts | Configured LLM, MongoDB, Redis | B, C, I | Validated model plans, one correction and optional queued execution implemented. Mocked provider tests passed. Live inference/job verification, previews and action rollback pending. | 56c1878 + working tree |
 | F03 | Complete video understanding | PARTIALLY_IMPLEMENTED | apps/worker/src/index.ts | FFmpeg, STT and vision | L | Technical metadata and audio analysis exist. Visual indexing pending. | a83ee2e |
 | F04 | Real Whisper transcription | REQUIRES_PROVIDER_CONFIGURATION | packages/ai-engine/src/providers/stt.ts | Groq or OpenAI Whisper, or local Whisper | L | Live spoken-audio verification pending. | a83ee2e |
 | F05 | Real stock footage integration | NOT_IMPLEMENTED | — | Licensed stock provider | M | Implement and verify this requirement. | — |
@@ -31,7 +31,7 @@ Status reflects the complete requirement. The evidence column records limitation
 | F25 | Screen Recording Studio | NOT_IMPLEMENTED | — | — | U | Implement and verify this requirement. | — |
 | F26 | Brand Studio and Templates | PARTIALLY_IMPLEMENTED | apps/api/src/routes/projects.routes.ts | MongoDB | U | Brand kit routes exist. Template workflow pending. | a83ee2e |
 | F27 | AI Creative Brief | PARTIALLY_IMPLEMENTED | packages/ai-engine/src/director.ts | LLM | D | Prompt storyboard planning tested. Dedicated brief workflow pending. | a83ee2e |
-| F28 | Natural-language footage search | NOT_IMPLEMENTED | — | — | Pending | Implement and verify this requirement. | — |
+| F28 | Natural-language footage search | PARTIALLY_IMPLEMENTED | apps/api/src/routes/ai.routes.ts; packages/ai-engine/src/footageSearch.ts | MongoDB, saved Whisper transcripts | Footage search unit test | Unicode term matching and stored scene context. Semantic matching, UI and live verification pending. | working tree |
 | F29 | Timestamp-based AI instructions | NOT_IMPLEMENTED | — | — | Pending | Implement and verify this requirement. | — |
 | F30 | Before vs After comparison | NOT_IMPLEMENTED | — | — | Pending | Implement and verify this requirement. | — |
 | F31 | Professional project interoperability | NOT_IMPLEMENTED | — | — | Pending | Implement and verify this requirement. | — |

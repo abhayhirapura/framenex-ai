@@ -8,18 +8,10 @@ import {
   msToTicks,
 } from '@framenex/shared';
 import {
-  executeEditPlanActions,
   getLLMProviderStatus,
-  mapAssetTiming,
+  searchTranscriptSegments,
   type AssetTiming,
-  planAIEdit,
-  transcribeMediaFile,
 } from '@framenex/ai-engine';
-import {
-  detectSilences,
-  generateAmbientMusicBed,
-  probeMediaFile,
-} from '@framenex/media-engine';
 import { applyOperation, createDefaultTimeline, getTimelineDurationTicks } from '@framenex/timeline-engine';
 import {
   AIConversationModel,
@@ -31,6 +23,7 @@ import {
   UserModel,
   WorkspaceModel,
 } from '../db/models.js';
+import { editInputSchema, executePlanWithAssets, runProjectEdit } from '../services/aiEdit.js';
 import { AuthedRequest, requireAuth, requireOwnedProject } from '../middleware/auth.js';
 import { QUEUE_NAMES, aiTasksQueue, mediaAnalyzeQueue } from '../queues/queues.js';
 import { storage } from '../storage/storageAdapter.js';
@@ -64,8 +57,42 @@ aiRouter.get('/providers', (_req, res: Response) => {
   });
 });
 
+aiRouter.get('/projects/:id/footage-search', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({ q: z.string().trim().min(1).max(300) }).safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'A search query is required' });
+    return;
+  }
+
+  const project = req.project!;
+  const clipAssetIds = Array.from(new Set<string>(project.timeline.clips
+    .flatMap((clip: { mediaAssetId?: string }) => clip.mediaAssetId && /^[a-f0-9]{24}$/i.test(clip.mediaAssetId)
+      ? [clip.mediaAssetId] : []))).slice(0, 40);
+  const assets = await MediaAssetModel.find({
+    ownerId: req.user!.id, workspaceId: project.workspaceId,
+    $or: [{ projectId: project._id }, { _id: { $in: clipAssetIds } }],
+  }).select('originalFilename analysis.scenes').sort({ _id: 1 }).limit(40).lean<{
+    _id: object; originalFilename: string; analysis?: { scenes?: { timestampMs: number; score: number }[] };
+  }[]>();
+  const transcripts = await TranscriptModel.find({
+    ownerId: req.user!.id, mediaAssetId: { $in: assets.map((asset) => asset._id) },
+    provider: { $in: ['groq_whisper', 'openai_whisper', 'local_whisper'] },
+  }).select({ mediaAssetId: 1, provider: 1, segments: { $slice: 500 } })
+    .lean<{ mediaAssetId: object; provider: string; segments: { id: string; text: string; startMs: number; endMs: number }[] }[]>();
+  const byId = new Map(assets.map((asset) => [String(asset._id), asset]));
+  const results = searchTranscriptSegments(parsed.data.q, transcripts.map((document) => ({
+    ...document, mediaAssetId: String(document.mediaAssetId), segments: document.segments ?? [],
+  }))).map((result) => ({
+    ...result,
+    filename: byId.get(result.mediaAssetId)?.originalFilename,
+    sceneCuts: byId.get(result.mediaAssetId)?.analysis?.scenes?.filter((scene) =>
+      scene.timestampMs >= result.startMs && scene.timestampMs <= result.endMs).slice(0, 20) ?? [],
+  }));
+  res.json({ method: 'transcript_term_match', assetLimit: 40, segmentLimitPerAsset: 500, results });
+});
+
 aiRouter.get('/projects/:id/conversations', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
-  const conversations = await AIConversationModel.find({ projectId: req.project!._id })
+  const conversations = await AIConversationModel.find({ projectId: req.project!._id, ownerId: req.user!.id })
     .sort({ updatedAt: -1 })
     .limit(20)
     .lean();
@@ -114,149 +141,54 @@ aiRouter.post('/projects/:id/analyze', requireOwnedProject, async (req: AuthedRe
 });
 
 aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
-  const schema = z.object({
-    instruction: z.string().min(2).max(2000),
-    mode: AutopilotModeSchema.default('autopilot'),
-    conversationId: z.string().regex(/^[a-f0-9]{24}$/i).optional(),
-    expectedRevision: z.number().int().nonnegative().optional(),
-  });
-  const parsed = schema.safeParse(req.body);
+  const parsed = editInputSchema.extend({ background: z.boolean().default(false) }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid AI edit request', details: parsed.error.flatten() });
     return;
   }
-
   const project = req.project!;
-  const planRevision = project.__v ?? 0;
-  if (parsed.data.expectedRevision !== undefined && parsed.data.expectedRevision !== planRevision) {
+  const userId = req.user!.id;
+  const { background, ...input } = parsed.data;
+  if (String(project.ownerId) !== userId) {
+    res.status(403).json({ error: 'Only the project owner can start AI editing' });
+    return;
+  }
+  if (input.expectedRevision !== undefined && input.expectedRevision !== (project.__v ?? 0)) {
     res.status(409).json({ error: 'Timeline changed. Reload it before planning an edit.' });
     return;
   }
-  const user = await UserModel.findById(req.user!.id);
-  const mediaIds = Array.from(
-    new Set(
-      (project.timeline.clips || [])
-        .map((c: any) => c.mediaAssetId)
-        .filter((id: unknown): id is string => typeof id === 'string')
-    )
-  );
-
-  // Gather silences & transcripts from media assets (running lightweight probe/analysis on-demand if missing)
-  const assetTiming: AssetTiming[] = [];
-
-  for (const mediaId of mediaIds) {
-    const asset = await MediaAssetModel.findOne({ _id: mediaId, ownerId: req.user!.id });
-    if (!asset || asset.kind !== 'video') continue;
-    const filePath = storage.resolveSafePath(asset.storageKey);
-
-    if (!asset.analysis?.silences?.length && asset.analysis?.status !== 'ready') {
-      const detected = await detectSilences(filePath, -32, 0.55).catch(() => []);
-      asset.analysis = { ...asset.analysis, status: 'ready', silences: detected };
-      await asset.save();
-    }
-
-    let tr = await TranscriptModel.findOne({ mediaAssetId: asset._id, ownerId: req.user!.id });
-    if (!tr) {
-      const result = await transcribeMediaFile(
-        filePath,
-        asset.metadata?.durationMs || 5000,
-        user?.onboarding?.preferredLanguage || 'auto'
-      );
-      tr = await TranscriptModel.create({
-        mediaAssetId: asset._id,
-        ownerId: req.user!.id,
-        language: result.language,
-        provider: result.provider,
-        segments: result.segments,
-      });
-    }
-    assetTiming.push({
-      mediaAssetId: String(asset._id),
-      silences: asset.analysis?.silences ?? [],
-      transcripts: Array.from(tr.segments ?? [], (segment: AssetTiming['transcripts'][number]) => ({
-        id: segment.id, startMs: segment.startMs, endMs: segment.endMs,
-        text: segment.text, speaker: segment.speaker, words: segment.words ?? [],
-      })),
-    });
+  if (!background) {
+    res.json(await runProjectEdit(project, userId, input));
+    return;
   }
 
-  // Only retrieve history from this user and project.
-  let convo = parsed.data.conversationId
-    ? await AIConversationModel.findOne({ _id: parsed.data.conversationId, projectId: project._id, ownerId: req.user!.id })
-    : await AIConversationModel.findOne({ projectId: project._id, ownerId: req.user!.id });
-
-  const { plan, providerUsed } = await planAIEdit({
-    instruction: parsed.data.instruction,
-    timeline: project.timeline,
-    transcripts: mapAssetTiming(project.timeline, assetTiming, (entry) => entry.transcripts),
-    silences: mapAssetTiming(project.timeline, assetTiming, (entry) => entry.silences)
-      .map((range) => ({ ...range, durationMs: range.endMs - range.startMs })),
-    userMemory: user?.aiMemory,
-    recentMessages: convo?.messages?.slice(-6).flatMap((message: { role?: string; content?: string }) =>
-      (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string'
-        ? [{ role: message.role, content: message.content }] : []
-    ),
-    previousVersionNumber: Math.max(1, (project.activeVersionNumber || 1) - 1),
+  const active = await ProcessingJobModel.exists({
+    projectId: project._id, ownerId: userId, type: 'ai-edit', status: { $in: ['queued', 'active'] },
   });
-
-
-  if (!convo) {
-    convo = await AIConversationModel.create({
-      projectId: project._id,
-      ownerId: req.user!.id,
-      mode: parsed.data.mode,
-      messages: [],
-    });
+  if (active) {
+    res.status(409).json({ error: 'An AI edit is already queued for this project' });
+    return;
   }
-
-  let applied = false;
-  let appliedNotes: string[] = [];
-  let newVersionNumber: number | null = null;
-
-  if (parsed.data.mode === 'autopilot') {
-    const execResult = await executePlanWithAssets({
-      project,
-      userId: req.user!.id,
-      plan,
-      assetTiming,
-      instruction: parsed.data.instruction,
-    });
-    applied = true;
-    appliedNotes = execResult.appliedNotes;
-    newVersionNumber = execResult.versionNumber;
-  }
-
-  convo.messages.push(
-    {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: parsed.data.instruction,
-      createdAt: new Date().toISOString(),
-    },
-    {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      content: applied && appliedNotes.length > 0 ? `${plan.summary} (${appliedNotes.join('; ')})` : plan.summary,
-      reasoning: plan.reasoning,
-      providerUsed,
-      plan,
-      applied,
-      appliedVersionNumber: newVersionNumber,
-      plannedRevision: planRevision,
-      createdAt: new Date().toISOString(),
-    }
-  );
-  convo.markModified('messages');
-  await convo.save();
-
-  res.json({
-    conversation: convo,
-    plan,
-    providerUsed,
-    applied,
-    appliedNotes,
-    project,
+  const jobId = crypto.randomBytes(12).toString('hex');
+  const request = { ...input, expectedRevision: project.__v ?? 0 };
+  const job = await ProcessingJobModel.create({
+    _id: jobId, bullJobId: jobId, ownerId: userId, projectId: project._id,
+    type: 'ai-edit', queueName: QUEUE_NAMES.AI_TASKS, stage: 'Queued for AI editing',
+    payload: { input: request },
   });
+  try {
+    await aiTasksQueue.add('project-edit', {
+      processingJobId: jobId, userId, projectId: String(project._id), input: request,
+    }, { jobId, attempts: 1 });
+  } catch {
+    await ProcessingJobModel.updateOne({ _id: jobId, status: 'queued' }, {
+      $set: { status: 'failed', stage: 'Unable to queue AI edit', finishedAt: new Date() },
+    });
+    res.status(503).json({ error: 'AI editing queue is unavailable' });
+    return;
+  }
+  res.status(202).json({ job });
+
 });
 
 aiRouter.post('/projects/:id/apply-plan', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
@@ -514,79 +446,3 @@ aiRouter.post('/projects/:id/shorts', requireOwnedProject, async (req: AuthedReq
 
   res.status(201).json({ shorts });
 });
-
-async function executePlanWithAssets(params: {
-  project: any;
-  userId: string;
-  plan: z.infer<typeof AIEditPlanSchema>;
-  assetTiming: AssetTiming[];
-  instruction: string;
-}) {
-  const { project, userId, plan, assetTiming, instruction } = params;
-  const versions = await TimelineVersionModel.find({ projectId: project._id }).lean();
-  const versionMap = new Map(versions.map((v: any) => [v.versionNumber, v.timelineSnapshot]));
-
-  // Check if plan requests add_music; if so, generate real ambient music bed via FFmpeg
-  const musicAction = plan.actions.find((a) => a.tool === 'add_music');
-  let musicAssetId: string | null = null;
-  let musicAssetDurationMs = 0;
-
-  if (musicAction && musicAction.tool === 'add_music') {
-    const timelineDurationSec = Math.max(5, Math.ceil(getTimelineDurationTicks(project.timeline) / 30000));
-    const storageKey = `generated/${userId}/bgm-${crypto.randomUUID()}.wav`;
-    const outPath = storage.resolveSafePath(storageKey);
-    await generateAmbientMusicBed(outPath, timelineDurationSec, musicAction.mood);
-    const probed = await probeMediaFile(outPath);
-    const asset = await MediaAssetModel.create({
-      workspaceId: project.workspaceId,
-      ownerId: userId,
-      projectId: project._id,
-      originalFilename: `framenex-${musicAction.mood}-bgm.wav`,
-      storageKey,
-      kind: 'audio',
-      mimeType: 'audio/wav',
-      sizeBytes: 0,
-      sha256: crypto.createHash('sha256').update(storageKey).digest('hex'),
-      license: { source: 'procedural', attribution: 'Synthesized by FrameNex Audio Engine', commercialUseAllowed: true },
-      metadata: {
-        durationMs: probed.durationMs,
-        hasVideo: false,
-        hasAudio: true,
-        audioCodec: probed.audioCodec,
-      },
-      status: 'ready',
-    });
-    musicAssetId = String(asset._id);
-    musicAssetDurationMs = probed.durationMs;
-  }
-
-  const result = executeEditPlanActions({
-    timeline: project.timeline,
-    actions: plan.actions,
-    assetTiming,
-    musicAssetId,
-    musicAssetDurationMs,
-    restoreSnapshot: (vNum) => (versionMap.get(vNum) ? structuredClone(versionMap.get(vNum)) : null),
-  });
-
-  const nextVersion = (project.activeVersionNumber || 1) + 1;
-  project.timeline = result.timeline;
-  project.activeVersionNumber = nextVersion;
-  project.aspectRatio = result.timeline.aspectRatio;
-  project.width = result.timeline.width;
-  project.height = result.timeline.height;
-  project.markModified('timeline');
-  await project.save();
-
-  await TimelineVersionModel.create({
-    projectId: project._id,
-    ownerId: userId,
-    versionNumber: nextVersion,
-    label: `AI Edit: ${instruction.slice(0, 48)}`,
-    source: 'ai',
-    operationSummary: result.appliedNotes.join('; ') || plan.summary,
-    timelineSnapshot: result.timeline,
-  });
-
-  return { appliedNotes: result.appliedNotes, versionNumber: nextVersion };
-}

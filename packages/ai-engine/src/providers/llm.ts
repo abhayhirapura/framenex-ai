@@ -1,80 +1,132 @@
 import { AIEditPlan, AIEditPlanSchema, AIToolAction } from '@framenex/shared';
 
+type ProviderName = 'groq' | 'openai' | 'gemini' | 'ollama' | 'local';
+
 export interface LLMProviderStatus {
-  activeProvider: 'groq' | 'openai' | 'ollama' | 'heuristic';
-  configuredProviders: string[];
+  activeProvider: ProviderName | 'heuristic';
+  configuredProviders: ProviderName[];
   model: string;
 }
 
-export function getLLMProviderStatus(): LLMProviderStatus {
-  const configured: string[] = [];
-  if (process.env.GROQ_API_KEY) configured.push('groq');
-  if (process.env.OPENAI_API_KEY) configured.push('openai');
-  if (process.env.OLLAMA_BASE_URL) configured.push('ollama');
+function localEndpoint(base: string | undefined): string | undefined {
+  if (!base) return undefined;
+  try {
+    const url = new URL(base);
+    if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+        url.username || url.password || url.search || url.hash) return undefined;
+    const prefix = url.href.replace(/\/$/, '');
+    return prefix.endsWith('/v1') ? prefix + '/chat/completions' : prefix + '/v1/chat/completions';
+  } catch {
+    return undefined;
+  }
+}
 
-  const pref = process.env.AI_LLM_PROVIDER || 'auto';
-  if (pref === 'groq' && process.env.GROQ_API_KEY) {
-    return { activeProvider: 'groq', configuredProviders: configured, model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile' };
-  }
-  if (pref === 'openai' && process.env.OPENAI_API_KEY) {
-    return { activeProvider: 'openai', configuredProviders: configured, model: process.env.OPENAI_MODEL || 'gpt-4o-mini' };
-  }
-  if (pref === 'auto') {
-    if (process.env.GROQ_API_KEY) {
-      return { activeProvider: 'groq', configuredProviders: configured, model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile' };
-    }
-    if (process.env.OPENAI_API_KEY) {
-      return { activeProvider: 'openai', configuredProviders: configured, model: process.env.OPENAI_MODEL || 'gpt-4o-mini' };
-    }
-  }
-  return { activeProvider: 'heuristic', configuredProviders: configured, model: 'framenex-deterministic-planner-v1' };
+function providerConfigs() {
+  const ollamaEndpoint = localEndpoint(process.env.OLLAMA_BASE_URL);
+  const compatibleEndpoint = localEndpoint(process.env.LOCAL_LLM_BASE_URL);
+  const geminiModel = process.env.GEMINI_MODEL;
+  return {
+    groq: process.env.GROQ_API_KEY && {
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+      key: process.env.GROQ_API_KEY,
+    },
+    openai: process.env.OPENAI_API_KEY && {
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+      key: process.env.OPENAI_API_KEY,
+    },
+    gemini: process.env.GEMINI_API_KEY && geminiModel && /^[a-zA-Z0-9._-]+$/.test(geminiModel) && {
+      endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+      model: geminiModel,
+      key: process.env.GEMINI_API_KEY,
+    },
+    ollama: ollamaEndpoint && {
+      endpoint: ollamaEndpoint,
+      model: process.env.OLLAMA_MODEL || 'llama3.2',
+      key: undefined,
+    },
+    local: compatibleEndpoint && process.env.LOCAL_LLM_MODEL && {
+      endpoint: compatibleEndpoint,
+      model: process.env.LOCAL_LLM_MODEL,
+      key: process.env.LOCAL_LLM_API_KEY,
+    },
+  };
+}
+
+export function getLLMProviderStatus(): LLMProviderStatus {
+  const configs = providerConfigs();
+  const configuredProviders = (Object.keys(configs) as ProviderName[]).filter((provider) => Boolean(configs[provider]));
+  const preference = process.env.AI_LLM_PROVIDER || 'auto';
+  const provider = preference === 'auto'
+    ? configuredProviders.find((name) => name === 'groq' || name === 'openai')
+    : configuredProviders.find((name) => name === preference);
+  const config = provider && configs[provider];
+  return provider && config
+    ? { activeProvider: provider, configuredProviders, model: config.model }
+    : { activeProvider: 'heuristic', configuredProviders, model: 'framenex-deterministic-planner-v1' };
 }
 
 export async function callStructuredLLM<T>(
   systemPrompt: string,
   userPrompt: string,
-  schema: { parse: (val: unknown) => T }
-): Promise<{ data: T; providerUsed: string } | null> {
-  const status = getLLMProviderStatus();
-  if (status.activeProvider === 'heuristic') return null;
+  schema: { parse: (val: unknown) => T },
+  options: { signal?: AbortSignal; repairInvalidOutput?: boolean } = {},
+): Promise<{ data: T; providerUsed: ProviderName } | null> {
+  const { activeProvider } = getLLMProviderStatus();
+  if (activeProvider === 'heuristic') return null;
+  const config = providerConfigs()[activeProvider];
+  if (!config) return null;
 
-  const isGroq = status.activeProvider === 'groq';
-  const endpoint = isGroq
-    ? 'https://api.groq.com/openai/v1/chat/completions'
-    : 'https://api.openai.com/v1/chat/completions';
-  const apiKey = isGroq ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
-
-  if (!apiKey) return null;
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: status.model,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-      signal: AbortSignal.timeout(25_000),
-    });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = json.choices?.[0]?.message?.content;
-    if (!raw) return null;
-    const parsed = schema.parse(JSON.parse(raw));
-    return { data: parsed, providerUsed: status.activeProvider };
-  } catch {
-    return null;
+  const gemini = activeProvider === 'gemini';
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (config.key) {
+    if (gemini) headers['x-goog-api-key'] = config.key;
+    else headers.Authorization = `Bearer ${config.key}`;
   }
+  const timeout = AbortSignal.timeout(25_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+
+  for (let attempt = 0; attempt < (options.repairInvalidOutput ? 2 : 1); attempt++) {
+    options.signal?.throwIfAborted();
+    const system = attempt === 0 ? systemPrompt :
+      systemPrompt + '\nThe previous output failed validation. Return only a JSON object using the exact declared action shapes and known IDs.';
+    let raw: string | undefined;
+    try {
+      const response = await fetch(config.endpoint, {
+        method: 'POST', headers, signal, redirect: 'error',
+        body: JSON.stringify(gemini ? {
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 4096 },
+        } : {
+          model: config.model,
+          temperature: 0.2,
+          max_tokens: 4096,
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'system', content: system }, { role: 'user', content: userPrompt }],
+        }),
+      });
+      if (!response.ok) return null;
+      const payload = await response.json() as {
+        choices?: { message?: { content?: string } }[];
+        candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+      };
+      raw = gemini
+        ? payload.candidates?.[0]?.content?.parts?.filter((part) => !part.thought).map((part) => part.text ?? '').join('')
+        : payload.choices?.[0]?.message?.content;
+    } catch {
+      options.signal?.throwIfAborted();
+      return null;
+    }
+
+    try {
+      if (raw && raw.length <= 65536) return { data: schema.parse(JSON.parse(raw)), providerUsed: activeProvider };
+    } catch {
+      // A single correction is permitted for schema or semantic validation failures.
+    }
+  }
+  return null;
 }
 
 const COLOR_NAME_MAP: Record<string, string> = {

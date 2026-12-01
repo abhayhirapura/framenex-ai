@@ -25,6 +25,7 @@ if (
 export const env = {
   NODE_ENV: nodeEnv,
   PORT: Number(process.env.PORT || 4000),
+  HOST: process.env.HOST || '0.0.0.0',
   CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:3000',
   MONGODB_URI: process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/framenex_ai',
   REDIS_URL: process.env.REDIS_URL || 'redis://127.0.0.1:6379',

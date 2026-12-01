@@ -40,6 +40,7 @@ interface RightInspectorProps {
     plannedRevision?: number;
     applied?: boolean;
     providerUsed?: string;
+    fallbackReason?: string;
   }>;
   aiBusy: boolean;
   onSendAiInstruction: (instruction: string) => void;
@@ -198,6 +199,7 @@ export function RightInspector(props: RightInspectorProps) {
                     {m.applied && <span className="text-[var(--success)] font-semibold">Applied</span>}
                   </div>
                   <p className="text-[var(--text-primary)] leading-relaxed">{m.content}</p>
+                  {m.fallbackReason && <p className="text-[var(--text-muted)]">{m.fallbackReason}</p>}
                   {m.reasoning && (
                     <p className="text-[11px] text-[var(--text-secondary)] border-t border-[var(--border-subtle)] pt-1.5">
                       <strong className="text-[var(--cyan)]">Teacher Note:</strong> {m.reasoning}

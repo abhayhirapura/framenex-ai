@@ -44,6 +44,7 @@ import {
 } from '@framenex/api/db';
 import { env } from '@framenex/api/env';
 import { storage } from '@framenex/api/storage';
+import { editInputSchema, runProjectEdit } from '@framenex/api/ai-edit';
 
 const EVENTS_CHANNEL = 'framenex:events';
 const CANCEL_CHANNEL = 'framenex:cancel';
@@ -217,6 +218,56 @@ async function startWorkers() {
     'ai-tasks',
     async (job: Job<{ processingJobId: string; projectId: string; userId: string; input: PromptToVideoInput }>) => {
       const { processingJobId, projectId, userId, input } = job.data;
+      if (job.name === 'project-edit') {
+        const record = await ProcessingJobModel.findOneAndUpdate(
+          { _id: processingJobId, projectId, ownerId: userId, type: 'ai-edit', status: 'queued' },
+          { $set: { status: 'active', startedAt: new Date() } },
+          { new: true },
+        );
+        if (!record) return;
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
+        activeControllers.set(processingJobId, controller);
+        const checkCancellation = async () => {
+          if (await isJobCancelled(processingJobId)) controller.abort();
+          signal.throwIfAborted();
+        };
+        const updateActive = async (progress: number, stage: string) => {
+          await checkCancellation();
+          const updated = await ProcessingJobModel.findOneAndUpdate(
+            { _id: processingJobId, ownerId: userId, status: 'active' },
+            { $set: { progress, stage } }, { new: true },
+          ).lean();
+          if (!updated) throw new Error('AI edit is no longer active');
+          await emitUserEvent(userId, 'job:progress', updated);
+        };
+        try {
+          const project = await ProjectModel.findOne({ _id: projectId, ownerId: userId });
+          if (!project) throw new Error('Project not found');
+          const result = await runProjectEdit(project, userId, editInputSchema.parse(input), {
+            signal, cachedOnly: true, onProgress: updateActive,
+            beforeCommit: () => updateActive(95, 'Saving AI edit'),
+          });
+          const completed = await ProcessingJobModel.findOneAndUpdate(
+            { _id: processingJobId, ownerId: userId, status: 'active' },
+            { $set: {
+              status: 'completed', progress: 100, stage: 'AI edit completed', finishedAt: new Date(),
+              result: {
+                conversationId: String(result.conversation._id), providerUsed: result.providerUsed,
+                fallbackReason: result.fallbackReason, applied: result.applied, plan: result.plan,
+                appliedNotes: result.appliedNotes,
+              },
+            } }, { new: true },
+          ).lean();
+          if (completed) {
+            await emitUserEvent(userId, 'job:progress', completed);
+            if (result.applied) await emitUserEvent(userId, 'project:updated', result.project);
+          }
+        } finally {
+          activeControllers.delete(processingJobId);
+        }
+        return;
+      }
       await updateJobState(processingJobId, userId, {
         status: 'active',
         progress: 10,

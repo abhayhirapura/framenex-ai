@@ -14,6 +14,10 @@
       "types": "./dist/storage/storageAdapter.d.ts",
       "default": "./dist/storage/storageAdapter.js"
     },
+    "./ai-edit": {
+      "types": "./dist/services/aiEdit.d.ts",
+      "default": "./dist/services/aiEdit.js"
+    },
     "./env": {
       "types": "./dist/config/env.d.ts",
       "default": "./dist/config/env.js"

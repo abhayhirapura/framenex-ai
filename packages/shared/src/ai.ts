@@ -13,18 +13,28 @@ export const AIToolActionSchema = z.discriminatedUnion('tool', [
   z.object({
     tool: z.literal('trim_clip'),
     clipId: z.string().min(1),
-    trimStartMs: z.number().int().min(0).optional(),
-    durationMs: z.number().int().positive(),
+    trimStartMs: z.number().int().min(0).max(86_400_000).optional(),
+    durationMs: z.number().int().positive().max(86_400_000),
   }),
   z.object({
     tool: z.literal('split_clip'),
     clipId: z.string().min(1),
-    splitAtMs: z.number().int().positive(),
+    splitAtMs: z.number().int().positive().max(86_400_000),
   }),
   z.object({
     tool: z.literal('reorder_clips'),
     trackId: z.string().min(1),
-    orderedClipIds: z.array(z.string().min(1)),
+    orderedClipIds: z.array(z.string().min(1)).min(1).max(100),
+  }),
+  z.object({
+    tool: z.literal('move_clip'),
+    clipId: z.string().min(1),
+    timelineStartMs: z.number().int().min(0).max(86_400_000),
+  }),
+  z.object({
+    tool: z.literal('set_clip_speed'),
+    clipId: z.string().min(1),
+    speed: z.number().min(0.25).max(4),
   }),
   z.object({
     tool: z.literal('apply_color_grade'),
@@ -59,6 +69,7 @@ export const AIToolActionSchema = z.discriminatedUnion('tool', [
   z.object({
     tool: z.literal('add_text_hook'),
     text: z.string().min(1).max(160),
+    timelineStartMs: z.number().int().min(0).max(86_400_000).default(0),
     durationMs: z.number().int().min(500).max(15000).default(3500),
   }),
   z.object({

@@ -91,6 +91,11 @@ jobsRouter.post('/jobs/:jobId/retry', async (req: AuthedRequest, res: Response) 
     return;
   }
 
+  if (job.type === 'ai-edit' && job.status !== 'failed' && job.status !== 'cancelled') {
+    res.status(409).json({ error: 'Only failed or cancelled AI edits can be retried' });
+    return;
+  }
+
   job.status = 'queued';
   job.progress = 0;
   job.stage = 'Re-queued for retry';
@@ -113,7 +118,7 @@ jobsRouter.post('/jobs/:jobId/retry', async (req: AuthedRequest, res: Response) 
   } else if (job.queueName === QUEUE_NAMES.MEDIA_ANALYZE) {
     await mediaAnalyzeQueue.add('analyze-media', payload);
   } else if (job.queueName === QUEUE_NAMES.AI_TASKS) {
-    await aiTasksQueue.add('prompt-to-video', payload);
+    await aiTasksQueue.add(job.type === 'ai-edit' ? 'project-edit' : 'prompt-to-video', payload);
   }
 
   res.json({ job });

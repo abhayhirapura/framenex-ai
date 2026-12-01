@@ -416,7 +416,9 @@ mediaRouter.delete('/:id', async (req: AuthedRequest, res: Response) => {
   await storage.deleteKey(asset.proxyStorageKey);
   await storage.deleteKey(asset.thumbnailStorageKey);
   await TranscriptModel.deleteMany({ mediaAssetId: asset._id });
-  await UserModel.findByIdAndUpdate(asset.ownerId, { $inc: { storageUsedBytes: -asset.sizeBytes } });
+  if (asset.storageKey.startsWith('originals/')) {
+    await UserModel.findByIdAndUpdate(asset.ownerId, { $inc: { storageUsedBytes: -asset.sizeBytes } });
+  }
   await MediaAssetModel.findByIdAndDelete(asset._id);
   res.json({ deleted: true });
 });

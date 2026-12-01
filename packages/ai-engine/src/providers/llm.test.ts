@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { z } from 'zod';
+import { callStructuredLLM, getLLMProviderStatus } from './llm.js';
+import { planAIEdit, executeValidatedEditPlan } from '../director.js';
+import { createDefaultTimeline } from '@framenex/timeline-engine';
+import { msToTicks } from '@framenex/shared';
+
+async function withEnv(values: Record<string, string>, action: () => Promise<void>) {
+  const before = Object.entries(values).map(([key]) => [key, process.env[key]] as const);
+  Object.assign(process.env, values);
+  try {
+    await action();
+  } finally {
+    for (const [key, value] of before) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+test('Gemini transport repairs one invalid response and executes a timestamped plan', async (t) => {
+  await withEnv({ AI_LLM_PROVIDER: 'gemini', GEMINI_API_KEY: 'test-key', GEMINI_MODEL: 'test-model' }, async () => {
+    const requests: { body: string; url: string; headers: Headers }[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+      requests.push({ url, body: String(options.body), headers: new Headers(options.headers) });
+      const action = requests.length === 1
+        ? { tool: 'move_clip', clipId: 'missing', timelineStartMs: 2000 }
+        : { tool: 'add_text_hook', text: 'नमस्ते', timelineStartMs: 3200 };
+      const text = JSON.stringify({ summary: 'Title', reasoning: 'Instruction', language: 'hi', actions: [action] });
+      return Response.json({ candidates: [{ content: { parts: [{ text }] } }] });
+    });
+    const timeline = createDefaultTimeline();
+    const result = await planAIEdit({ instruction: '3.2 सेकंड पर शीर्षक लगाओ', timeline, silences: [], transcripts: [] });
+    assert.equal(result.providerUsed, 'gemini');
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].url, 'https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent');
+    assert.equal(requests[0].headers.get('x-goog-api-key'), 'test-key');
+    assert.match(requests[1].body, /previous output failed validation/);
+    const applied = executeValidatedEditPlan({ timeline, plan: result.plan, assetTiming: [] });
+    assert.equal(applied.timeline.clips[0].timelineStartTicks, msToTicks(3200));
+    assert.equal(applied.timeline.clips[0].textOverlay?.text, 'नमस्ते');
+  });
+});
+
+test('explicit loopback provider honors cancellation and disallows remote hosts', async (t) => {
+  await withEnv({ AI_LLM_PROVIDER: 'local', LOCAL_LLM_BASE_URL: 'http://127.0.0.1:11434/v1', LOCAL_LLM_MODEL: 'test-model' }, async () => {
+    const mocked = t.mock.method(globalThis, 'fetch', async (url: string) => {
+      assert.equal(url, 'http://127.0.0.1:11434/v1/chat/completions');
+      return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] });
+    });
+    const schema = z.object({ ok: z.literal(true) });
+    assert.equal((await callStructuredLLM('Return JSON', 'Test', schema))?.providerUsed, 'local');
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(callStructuredLLM('Return JSON', 'Test', schema, { signal: controller.signal }), { name: 'AbortError' });
+    assert.equal(mocked.mock.callCount(), 1);
+    process.env.LOCAL_LLM_BASE_URL = 'https://example.test';
+    assert.equal(getLLMProviderStatus().activeProvider, 'heuristic');
+  });
+});
+
+test('invalid hosted output reports deterministic fallback without switching providers', async (t) => {
+  await withEnv({ AI_LLM_PROVIDER: 'groq', GROQ_API_KEY: 'test-key' }, async () => {
+    const mocked = t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ message: { content: '{}' } }] }));
+    const result = await planAIEdit({ instruction: 'add captions', timeline: createDefaultTimeline(), silences: [], transcripts: [] });
+    assert.equal(result.providerUsed, 'heuristic');
+    assert.match(result.fallbackReason ?? '', /did not return a valid edit plan/);
+    assert.equal(mocked.mock.callCount(), 2);
+  });
+});

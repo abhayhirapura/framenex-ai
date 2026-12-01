@@ -1,6 +1,6 @@
 # FrameNex AI project status
 
-The December 2026 baseline audit is recorded in [AUDIT_REPORT.md](AUDIT_REPORT.md). The previous local checkpoint is `13b6a02` on `upgrade/framenex-v2`.
+The December 2026 baseline audit is recorded in [AUDIT_REPORT.md](AUDIT_REPORT.md). The latest local checkpoint is `56c1878` on `upgrade/framenex-v2`.
 
 ## Phase 1 implementation and verification
 
@@ -13,4 +13,8 @@ The API, worker and package build checks passed. Next.js production build passed
 
 The benchmark measured 90.77 ms for 300 timeline operations and 468 ms for a five-second 720p libx264 render. FFmpeg reported VideoToolbox availability. API latency was unavailable.
 
-No new runtime dependency or database migration was added. Git staging was blocked by sandbox write restrictions on `.git/index.lock`. The follow-up remains uncommitted. See [CONTINUATION.md](CONTINUATION.md) and [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md).
+No new runtime dependency or database migration was added. The main Phase 1 implementation was checkpointed locally. See [CONTINUATION.md](CONTINUATION.md) and [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md).
+
+## Phase 2 and Phase 3 follow-up
+
+Gemini and explicit loopback model transports, timestamp editing tools, schema validation with one correction, and optional cancellable BullMQ edits are implemented. A tenant-scoped transcript term search returns matched time ranges and any recorded scene cuts within them. Live job execution and provider checks remain open. The latest build and 18 local tests passed. Git staging was denied for this follow-up.

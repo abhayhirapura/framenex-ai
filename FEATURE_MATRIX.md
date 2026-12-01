@@ -36,3 +36,6 @@ Independent evidence from the December 2026 audit and first hardening pass. See 
 | **Admin** | Admin dashboard, queue health, audit logs  | IMPLEMENTED_BUT_UNTESTED | Admin UI and API exist. Live verification pending. |
 | **Collaboration** | Shared workspaces, comments, review links  | PLANNED | Workspace models exist. Shared live editing pending. |
 | **Auth & Security** | Expiring signed media, captions and exports | IMPLEMENTED_BUT_UNTESTED | Unit tests cover expiry and scope. Live API and browser checks are pending. |
+
+| **AI Autopilot** | Gemini and loopback model transport, queued project edit | PARTIALLY_IMPLEMENTED | Mocked transport tests passed. Live provider, BullMQ, previews and action rollback pending. |
+| **Media Analysis** | Search saved Whisper transcript text and nearby scene cuts | PARTIALLY_IMPLEMENTED | Unicode term matching tested. Live authorization, semantic search and visual indexing pending. |

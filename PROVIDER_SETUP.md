@@ -19,3 +19,9 @@ FrameNex AI is engineered to run end-to-end **locally with zero paid subscriptio
 | **Generative Video / Image** | `REPLICATE_API_TOKEN`, `RUNWAY_API_KEY` | Marked as `Requires Provider Configuration` in UI; never simulated |
 | **Authentication** | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Built-in secure JWT + scrypt authentication |
 | **Object Storage** | `STORAGE_DRIVER=s3`, `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Local filesystem storage adapter (`STORAGE_DRIVER=local`) |
+
+## AI Director structured editing
+
+Set `AI_LLM_PROVIDER` to `groq`, `openai`, `gemini`, `ollama`, `local`, or `heuristic`. Gemini requires a configured key and model ID. Ollama and OpenAI-compatible local adapters accept loopback addresses only. Hosted models receive the instruction and bounded project text context, which can include transcript excerpts and recent conversation. The configured model and the actual provider used are reported separately. Invalid model output can trigger one correction, after which the deterministic planner is identified explicitly.
+
+Provider contracts: [Gemini Generate Content](https://aistudio.google.com/api-reference/generate-content), [Ollama OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility).

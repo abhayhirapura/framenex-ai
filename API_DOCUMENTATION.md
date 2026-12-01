@@ -52,3 +52,8 @@ To authorize a browser media element or download, use authenticated `POST /api/m
 - `GET /api/exports/:exportId/download` — Download rendered artifact.
 - `GET /api/jobs/:jobId`, `POST /api/jobs/:jobId/cancel`, `POST /api/jobs/:jobId/retry`
 - `GET /api/admin/overview`, `GET /api/admin/audit-logs`, `GET /api/admin/users` (Admin only).
+
+## Background editing and footage search
+
+- Set `background: true` on `POST /api/ai/projects/:id/edit` to receive HTTP 202 and a job. Poll `GET /api/jobs/:jobId` for stage, progress, selected plan, actual provider, fallback reason and application state. The job cancellation endpoint also applies. Background planning uses already-analyzed assets. The original synchronous API remains available.
+- `GET /api/ai/projects/:id/footage-search?q=<terms>` ranks saved Whisper transcript segments by matched terms. It returns media IDs, filenames, source times, and scene cuts within each hit. Results cover up to 40 project assets and 500 segments per asset.

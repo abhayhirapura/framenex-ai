@@ -17,6 +17,7 @@ import { authRouter } from './routes/auth.routes.js';
 import { docsRouter } from './routes/docs.routes.js';
 import { jobsRouter } from './routes/jobs.routes.js';
 import { mediaGrantRouter } from './routes/media-grants.routes.js';
+import { EditConflictError } from './services/aiEdit.js';
 import { mediaRouter } from './routes/media.routes.js';
 import { projectsRouter } from './routes/projects.routes.js';
 import { storage } from './storage/storageAdapter.js';
@@ -105,7 +106,7 @@ export async function createApiServer() {
   app.use('/api/admin', adminRouter);
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    if (err instanceof mongoose.Error.VersionError) {
+    if (err instanceof EditConflictError || err instanceof mongoose.Error.VersionError) {
       res.status(409).json({ error: 'Project changed. Reload it before editing.' });
       return;
     }
@@ -124,7 +125,7 @@ export async function createApiServer() {
 if (process.argv[1]?.endsWith('index.ts') || process.argv[1]?.endsWith('index.js')) {
   createApiServer()
     .then(({ server }) => {
-      server.listen(env.PORT, () => {
+      server.listen(env.PORT, env.HOST, () => {
         console.log(`FrameNex AI API listening on http://localhost:${env.PORT}`);
       });
     })

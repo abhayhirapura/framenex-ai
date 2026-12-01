@@ -1,5 +1,9 @@
 # FrameNex AI — Testing Report
 
+## Current pass
+
+All seven builds and 18 local tests passed. Three provider tests use mocked HTTP responses. They cover Gemini correction and timestamp execution, loopback provider configuration and cancellation, and transparent fallback. A separate live model check was skipped. The API acceptance harness stopped before its first assertion with localhost EPERM. The new thumbnail/download, expired grant renewal, stale revision, cleanup, and larger multipart checks are unverified. See [CONTINUATION.md](CONTINUATION.md) for exact live testing commands.
+
 ## Phase 1 follow-up
 
 14 local tests passed. The new signed-media and resumable HTTP assertions were added to the acceptance harness. The harness was blocked at its first API fetch by EPERM. Browser, live queue and provider checks remain unverified.
