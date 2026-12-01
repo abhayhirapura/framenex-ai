@@ -1,13 +1,16 @@
 # Continuation
 
-The baseline is `a83ee2e` on `main`. Phase 0 is recorded in [AUDIT_REPORT.md](AUDIT_REPORT.md). The first Phase 1 changes are uncommitted because this session could not write Git refs. Confirm that `apps/api/src/storage/storageAdapter.ts` is included with the root ignore rule change when creating the checkpoint. Preserve all other working-tree changes.
+The previous committed checkpoint is `13b6a02` on `upgrade/framenex-v2`. The follow-up changes are in the working tree because the sandbox denied creation of `.git/index.lock`. Read [PROJECT_STATUS.md](PROJECT_STATUS.md), [AUDIT_REPORT.md](AUDIT_REPORT.md), and [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md) for current evidence.
 
-## Next milestone
+## Finish Phase 1 verification
 
-1. Use a workspace session with localhost access to MongoDB, Redis, and the API. Start the local services with the existing development setup and run the acceptance harness against isolated test data. Re-run existing A–H assertions unchanged.
-2. Add scoped, expiring stream authorization for media and exports. Update browser callers in the same change and remove reusable session bearer tokens from URL query parameters. Verify stream and Socket.IO authorization.
-3. Add upload manifests with bounded chunks, total size and SHA-256. Validate before committing originals and verify interruption, retry, duplicate chunks, quota and cancellation.
-4. Implement clip-scoped source-time mapping in the timeline engine and use the current timeline at each AI action. Verify multi-asset trims, splits, reordering, repeat clips and speed changes with acceptance J.
-5. Update the feature matrix and traceability evidence and create an incremental Git checkpoint in a writable worktree.
+1. Use a local session with access to isolated MongoDB, Redis, the API, and the worker. Run `node tests/acceptance.mjs`. The harness includes signed-media range and isolation checks and the resumable checksum path. Run browser playback, download, stop/resume and concurrent-quota checks separately.
+2. Verify authorization and quota failures across concurrent requests. Test upload and worker recovery after a process crash. Completed upload receipts support normal request retries, but crash recovery across the database, filesystem, and queue still needs a durable reconciliation policy. Expired session cleanup currently runs on owner activity. Worker crash locks and orphaned files need background cleanup.
+3. Add snapshot reconciliation or atomic persistence for project and version writes. Verify concurrent editors and layered ripple behavior. Clip-scoped mapping is tested. Multi-track ripple, keyframes, transitions and preview/export parity remain open.
+4. Finish outstanding Phase 1 security items from the master plan, including session lifecycle management, asset reconciliation, and production abuse controls. Test live media expiry and Socket.IO authorization.
 
-Live LLM, STT, and stock checks require configured, approved providers and test fixtures. Complete local tests first and record provider evidence separately.
+## Continue Phase 2
+
+The planner receives authorized clip context and a bounded conversation window. Reviewed editor plans carry their original project revision. Queue long-running AI work with cancellation and bounded retries, implement provider privacy and execution limits, and verify a real configured model using non-private test media. Keep deterministic planning and speech activity evidence separate from live LLM and Whisper results.
+
+Keep feature evidence current for all F01–F41. After each independently verified milestone, checkpoint only the related local files.

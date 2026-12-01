@@ -299,6 +299,50 @@ async function runAcceptanceSuite() {
     assert.equal(crossExport.status, 403);
     console.log('✓ TEST G (Cross-user data isolation) passed');
 
+    // Signed media URLs use the same owner checks as bearer-authenticated requests.
+    const streamPath = `/api/media/${asset._id}/stream`;
+    const foreignGrant = await req('POST', '/api/media-grants', { token: tokenB, body: { path: streamPath } });
+    assert.equal(foreignGrant.status, 404);
+    const ownerGrant = await req('POST', '/api/media-grants', { token: tokenA, body: { path: streamPath } });
+    assert.equal(ownerGrant.status, 200);
+    const grant = encodeURIComponent(ownerGrant.data.grant);
+    const signedStream = await fetch(`${API}${streamPath}?grant=${grant}`, { headers: { Range: 'bytes=0-31' } });
+    assert.equal(signedStream.status, 206);
+    assert.equal((await signedStream.arrayBuffer()).byteLength, 32);
+    const wrongScope = await req('GET', `${streamPath.replace('stream', 'thumbnail')}?grant=${grant}`);
+    assert.equal(wrongScope.status, 401);
+    const querySession = await req('GET', `${streamPath}?token=${encodeURIComponent(tokenA)}`);
+    assert.equal(querySession.status, 401);
+    console.log('✓ Signed media range, ownership, and scope checks passed');
+
+    // TEST Q uses the same real video fixture as the multipart path.
+    const bytes = await fs.readFile(sampleVideoPath);
+    const initialized = await req('POST', '/api/media/upload/init', {
+      token: tokenA,
+      body: { filename: 'resumed.mp4', sizeBytes: bytes.length, sha256: originalSha256, projectId },
+    });
+    assert.equal(initialized.status, 201);
+    const sessionPath = `/api/media/upload/${initialized.data.uploadId}`;
+    assert.equal((await req('GET', sessionPath, { token: tokenB })).status, 404);
+    assert.equal((await req('POST', sessionPath + '/complete', { token: tokenA })).status, 409);
+    for (let index = 0; index < initialized.data.chunkCount; index++) {
+      const start = index * initialized.data.chunkSizeBytes;
+      const chunk = new FormData();
+      chunk.append('chunk', new Blob([bytes.subarray(start, start + initialized.data.chunkSizeBytes)]), 'part.bin');
+      const submitted = await req('PUT', sessionPath + '/chunk?index=' + index, { token: tokenA, formData: chunk });
+      assert.equal(submitted.status, 200);
+    }
+    const state = await req('GET', sessionPath, { token: tokenA });
+    assert.equal(state.status, 200);
+    assert.equal(state.data.received.length, initialized.data.chunkCount);
+    const completed = await req('POST', sessionPath + '/complete', { token: tokenA });
+    assert.equal(completed.status, 201);
+    assert.equal(completed.data.asset.sha256, originalSha256);
+    const replay = await req('POST', sessionPath + '/complete', { token: tokenA });
+    assert.equal(replay.status, 201);
+    assert.equal(replay.data.asset._id, completed.data.asset._id);
+    console.log('✓ TEST Q (Resumable upload and checksum) passed');
+
     console.log('\nALL MANDATORY ACCEPTANCE TESTS (A-H) PASSED!', timings);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);

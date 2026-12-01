@@ -13,6 +13,12 @@ export function setStoredToken(token: string | null): void {
   else localStorage.removeItem('framenex_token');
 }
 
+export class ApiError extends Error {
+  constructor(public readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 export async function apiFetch<T = unknown>(
   path: string,
   options: RequestInit = {}
@@ -35,22 +41,15 @@ export async function apiFetch<T = unknown>(
   const data = contentType.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
     const msg = typeof data === 'object' && data && 'error' in data ? String((data as { error: unknown }).error) : `Request failed (${res.status})`;
-    throw new Error(msg);
+    throw new ApiError(res.status, msg);
   }
   return data as T;
 }
 
-export function mediaStreamUrl(mediaId: string, quality: 'original' | 'proxy' = 'original'): string {
-  const token = getStoredToken();
-  return `${API_BASE}/api/media/${mediaId}/stream?quality=${quality}&token=${encodeURIComponent(token || '')}`;
-}
-
-export function mediaThumbnailUrl(mediaId: string): string {
-  const token = getStoredToken();
-  return `${API_BASE}/api/media/${mediaId}/thumbnail?token=${encodeURIComponent(token || '')}`;
-}
-
-export function exportDownloadUrl(exportId: string): string {
-  const token = getStoredToken();
-  return `${API_BASE}/api/exports/${exportId}/download?token=${encodeURIComponent(token || '')}`;
+export async function requestMediaUrl(path: string): Promise<string> {
+  const { grant } = await apiFetch<{ grant: string }>('/api/media-grants', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  });
+  return `${API_BASE}${path}?grant=${encodeURIComponent(grant)}`;
 }

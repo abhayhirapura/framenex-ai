@@ -63,7 +63,7 @@ const ProjectSchema = new Schema(
     activeVersionNumber: { type: Number, default: 1 },
     timeline: { type: Schema.Types.Mixed, required: true },
   },
-  { timestamps: true }
+  { timestamps: true, optimisticConcurrency: true }
 );
 ProjectSchema.index({ ownerId: 1, trashedAt: 1, updatedAt: -1 });
 

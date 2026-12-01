@@ -116,7 +116,7 @@ async function startWorkers() {
         startedAt: new Date(),
       });
 
-      const asset = await MediaAssetModel.findById(mediaAssetId);
+      const asset = await MediaAssetModel.findOne({ _id: mediaAssetId, ownerId: userId });
       if (!asset) throw new Error('MediaAsset not found');
       const inputPath = storage.resolveSafePath(asset.storageKey);
 
@@ -175,7 +175,7 @@ async function startWorkers() {
         startedAt: new Date(),
       });
 
-      const asset = await MediaAssetModel.findById(mediaAssetId);
+      const asset = await MediaAssetModel.findOne({ _id: mediaAssetId, ownerId: userId });
       if (!asset) throw new Error('MediaAsset not found');
       const inputPath = storage.resolveSafePath(asset.storageKey);
 
@@ -224,7 +224,7 @@ async function startWorkers() {
         startedAt: new Date(),
       });
 
-      const project = await ProjectModel.findById(projectId);
+      const project = await ProjectModel.findOne({ _id: projectId, ownerId: userId });
       if (!project) throw new Error('Project not found');
 
       const plan = await generatePromptToVideoPlan(input);
@@ -499,7 +499,7 @@ async function startWorkers() {
           startedAt: new Date(),
         });
 
-        const project = await ProjectModel.findById(projectId);
+        const project = await ProjectModel.findOne({ _id: projectId, ownerId: userId });
         if (!project) throw new Error('Project not found');
         const timeline = project.timeline;
 

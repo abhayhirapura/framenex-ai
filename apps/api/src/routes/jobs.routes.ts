@@ -221,5 +221,5 @@ jobsRouter.get('/exports/:exportId/download', async (req: AuthedRequest, res: Re
   res.setHeader('Content-Type', mimeMap[output.format] || 'application/octet-stream');
   res.setHeader('Content-Length', stat.size);
   res.setHeader('Content-Disposition', `attachment; filename="framenex-export-${output._id}.${output.format}"`);
-  createReadStream(filePath).pipe(res);
+  createReadStream(filePath).on('error', (error) => res.destroy(error)).pipe(res);
 });

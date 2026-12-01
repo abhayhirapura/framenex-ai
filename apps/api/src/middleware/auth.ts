@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
+import { verifyMediaGrant } from './signedMedia.js';
 import { env } from '../config/env.js';
 import { ProjectModel, UserModel, isValidObjectId } from '../db/models.js';
 
@@ -61,27 +62,27 @@ export function verifyAuthToken(token: string): AuthUser | null {
 
 export async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   const header = req.headers.authorization;
-  const queryToken = typeof req.query.token === 'string' ? req.query.token : null;
-  const rawToken = header?.startsWith('Bearer ') ? header.slice(7).trim() : queryToken;
+  const session = header?.startsWith('Bearer ') ? verifyAuthToken(header.slice(7).trim()) : null;
+  const grant = (req.method === 'GET' || req.method === 'HEAD') && typeof req.query.grant === 'string'
+    ? verifyMediaGrant(req.query.grant, req.originalUrl.split('?')[0])
+    : null;
+  const userId = session?.id ?? grant;
 
-  if (!rawToken) {
-    res.status(401).json({ error: 'Authentication required' });
+  if (!userId || !isValidObjectId(userId)) {
+    res.status(401).json({ error: 'Authentication required or credential expired' });
     return;
   }
-
-  const decoded = verifyAuthToken(rawToken);
-  if (!decoded) {
-    res.status(401).json({ error: 'Invalid or expired session token' });
-    return;
-  }
-
-  const exists = await UserModel.exists({ _id: decoded.id });
-  if (!exists) {
+  const account = await UserModel.findById(userId).select('email name role').lean<Omit<AuthUser, 'id'>>();
+  if (!account) {
     res.status(401).json({ error: 'User account not found' });
     return;
   }
 
-  req.user = decoded;
+  if (grant) {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+  }
+  req.user = { id: userId, email: account.email, name: account.name, role: account.role };
   next();
 }
 

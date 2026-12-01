@@ -174,7 +174,7 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
       }
       const leftDuration = op.splitTick - clip.timelineStartTicks;
       const rightDuration = clipEnd - op.splitTick;
-      const rightSourceStart = clip.sourceStartTicks + Math.round(leftDuration * clip.speed);
+      const rightSourceStart = clip.sourceStartTicks + (clip.reversed ? 0 : Math.round(leftDuration * clip.speed));
 
       const rightClip: TimelineClip = {
         ...structuredClone(clip),
@@ -183,6 +183,7 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
         durationTicks: rightDuration,
         sourceStartTicks: rightSourceStart,
       };
+      if (clip.reversed) clip.sourceStartTicks += Math.round(rightDuration * clip.speed);
       clip.durationTicks = leftDuration;
       next.clips.splice(idx + 1, 0, rightClip);
       return next;
@@ -195,6 +196,7 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
       let cursor = 0;
       const seen = new Set<string>();
       for (const id of op.orderedClipIds) {
+        if (seen.has(id)) throw new TimelineValidationError(`Duplicate clip in reorder: ${id}`);
         const clip = byId.get(id);
         if (!clip) {
           throw new TimelineValidationError(`Clip ${id} does not belong to track ${op.trackId}`);
@@ -331,6 +333,23 @@ export function applyOperations(doc: TimelineDocument, ops: TimelineOperation[])
   return current;
 }
 
+export function mapSourceInterval(
+  clip: Pick<TimelineClip, 'sourceStartTicks' | 'timelineStartTicks' | 'durationTicks' | 'speed' | 'reversed'>,
+  startTicks: number,
+  endTicks: number
+): { startTicks: number; endTicks: number } | null {
+  if (!Number.isFinite(startTicks) || !Number.isFinite(endTicks)) return null;
+  const sourceEnd = clip.sourceStartTicks + Math.round(clip.durationTicks * clip.speed);
+  const start = Math.max(startTicks, clip.sourceStartTicks);
+  const end = Math.min(endTicks, sourceEnd);
+  if (end <= start) return null;
+  const offsetStart = clip.reversed ? sourceEnd - end : start - clip.sourceStartTicks;
+  const offsetEnd = clip.reversed ? sourceEnd - start : end - clip.sourceStartTicks;
+  const first = clip.timelineStartTicks + Math.round(offsetStart / clip.speed);
+  const last = clip.timelineStartTicks + Math.min(clip.durationTicks, Math.round(offsetEnd / clip.speed));
+  return last > first ? { startTicks: first, endTicks: last } : null;
+}
+
 /**
  * Removes silent intervals [startMs, endMs] from clips on the target track,
  * compacting remaining segments seamlessly (ripple cut).
@@ -338,7 +357,7 @@ export function applyOperations(doc: TimelineDocument, ops: TimelineOperation[])
 export function removeTimeRangesFromTrack(
   doc: TimelineDocument,
   trackId: string,
-  silentRangesMs: Array<{ startMs: number; endMs: number }>,
+  silentRangesMs: Array<{ startMs: number; endMs: number; clipId?: string }>,
   paddingMs = 120
 ): { timeline: TimelineDocument; removedCount: number; savedMs: number } {
   const next = cloneTimeline(doc);
@@ -346,6 +365,7 @@ export function removeTimeRangesFromTrack(
 
   const validSilences = silentRangesMs
     .map((r) => ({
+      clipId: r.clipId,
       startTicks: msToTicks(r.startMs + paddingMs),
       endTicks: msToTicks(r.endMs - paddingMs),
     }))
@@ -372,12 +392,12 @@ export function removeTimeRangesFromTrack(
     let segStart = clipStart;
 
     for (const silence of validSilences) {
-      if (silence.endTicks <= segStart || silence.startTicks >= clipEnd) continue;
+      if ((silence.clipId && silence.clipId !== clip.id) || silence.endTicks <= segStart || silence.startTicks >= clipEnd) continue;
       const cutStart = Math.max(segStart, silence.startTicks);
       const cutEnd = Math.min(clipEnd, silence.endTicks);
       if (cutStart > segStart + msToTicks(80)) {
         const dur = cutStart - segStart;
-        const sourceOffset = Math.round((segStart - clipStart) * clip.speed);
+        const sourceOffset = Math.round((clip.reversed ? clipEnd - cutStart : segStart - clipStart) * clip.speed);
         rebuilt.push({
           ...structuredClone(clip),
           id: segStart === clipStart ? clip.id : `${clip.id}-seg-${++cutCounter}`,
@@ -393,7 +413,7 @@ export function removeTimeRangesFromTrack(
 
     if (segStart < clipEnd - msToTicks(80)) {
       const dur = clipEnd - segStart;
-      const sourceOffset = Math.round((segStart - clipStart) * clip.speed);
+      const sourceOffset = Math.round((clip.reversed ? 0 : segStart - clipStart) * clip.speed);
       rebuilt.push({
         ...structuredClone(clip),
         id: segStart === clipStart ? clip.id : `${clip.id}-seg-${++cutCounter}`,

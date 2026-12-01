@@ -5,7 +5,9 @@ OpenAPI 3.1 JSON schema: `GET /api/docs.json`
 Interactive HTML view: `GET /api/docs`
 
 ## Authentication
-All protected routes require `Authorization: Bearer <jwt>` (media streams & caption/export downloads also accept `?token=<jwt>` for `<video>`/`<img>`/`<a>` tags).
+Protected HTTP routes accept `Authorization: Bearer <jwt>`. Socket.IO clients pass the session token in the handshake `auth` object.
+
+To authorize a browser media element or download, use authenticated `POST /api/media-grants` with `{ "path": "/api/media/<id>/stream" }`. The path may also address a thumbnail, an export download, or a project's SRT/VTT download. Append `?grant=<grant>` to the same path. The grant expires after 600 seconds. Media requests still check the account and the resource owner.
 
 - `POST /api/auth/register` — Create user + default workspace (first user receives `admin` role).
 - `POST /api/auth/login` — Authenticate and receive JWT.
@@ -28,7 +30,10 @@ All protected routes require `Authorization: Bearer <jwt>` (media streams & capt
 ## Media Library
 - `GET /api/media` — List owned media assets.
 - `POST /api/media/upload` — Multipart upload (validated by magic bytes + FFprobe, queued for thumbnail/waveform/proxy).
-- `POST /api/media/upload/init`, `PUT /api/media/upload/:uploadId/chunk`, `POST /api/media/upload/:uploadId/complete` — Resumable chunked uploads.
+- `POST /api/media/upload/init` accepts `filename`, `sizeBytes`, the hex SHA-256 `sha256`, and optional `projectId`. The response includes `uploadId`, `chunkSizeBytes`, `chunkCount`, and `expiresAt`.
+- `PUT /api/media/upload/:uploadId/chunk?index=<index>` accepts one multipart `chunk`. Indexes start at zero. Chunks must match the declared size, and resending identical bytes is safe.
+- `GET /api/media/upload/:uploadId` returns received indexes and completion state. `DELETE /api/media/upload/:uploadId` removes the upload session.
+- `POST /api/media/upload/:uploadId/complete` validates size, checksum, media type, ownership, and quota. A completion replay with a retained receipt returns the same asset.
 - `GET /api/media/:id/stream?quality=original|proxy` — HTTP Range-capable authenticated media streaming.
 - `GET /api/media/:id/thumbnail` — Serve JPEG thumbnail.
 - `DELETE /api/media/:id` — Delete asset & decrement storage usage.

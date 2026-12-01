@@ -1,13 +1,16 @@
 # FrameNex AI project status
 
-## December 1, 2026 independent milestone
+The December 2026 baseline audit is recorded in [AUDIT_REPORT.md](AUDIT_REPORT.md). The previous local checkpoint is `13b6a02` on `upgrade/framenex-v2`.
 
-Phase 0 baseline recorded in [AUDIT_REPORT.md](AUDIT_REPORT.md). All 41 features are tracked in [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md). Phase 1 is in progress.
+## Phase 1 implementation and verification
 
-The working tree exposes the required storage adapter to Git and adds a production JWT configuration guard, owner checks in chunked completion and reviewed-plan transcript lookup, and byte-range validation. There are no database migrations or new dependencies.
+- Media playback, thumbnails, captions, and exports use 10-minute resource-scoped signed grants. Session tokens stay in HTTP headers and the Socket.IO auth payload.
+- Direct and resumable uploads share signature validation, FFprobe checks, atomic original creation and database quota reservation. The editor supports stop and resume by selecting the same file on browsers with Web Crypto for files up to 128 MiB. Other browser uploads use multipart.
+- AI actions map source intervals against current timeline clips. Manual saves and reviewed AI plans detect stale revisions. Worker input queries are scoped by owner.
+- The AI planner now receives bounded clip and conversation context. Live provider execution still requires verification.
 
-Direct baseline build passed for all seven workspaces. Post-change API and worker compilation passed. Ten tests passed, including the real render and two new JWT configuration tests. The acceptance run was blocked at the initial API fetch by localhost EPERM. Live media authorization and browser behavior remain unverified.
+The API, worker and package build checks passed. Next.js production build passed. Fourteen local tests passed, including scope and expiry checks, resumable checksum assembly, multi-asset timing, and an FFmpeg render. The acceptance harness generated its media fixture and then stopped at the first API call with localhost EPERM. Redis ping was also denied. Full Phase 1 verification remains blocked.
 
-Baseline commit: `a83ee2e`. The dedicated branch could not be created because Git ref writes were denied. The milestone is in the working tree.
+The benchmark measured 90.77 ms for 300 timeline operations and 468 ms for a five-second 720p libx264 render. FFmpeg reported VideoToolbox availability. API latency was unavailable.
 
-See [CONTINUATION.md](CONTINUATION.md) for the next implementation unit.
+No new runtime dependency or database migration was added. Git staging was blocked by sandbox write restrictions on `.git/index.lock`. The follow-up remains uncommitted. See [CONTINUATION.md](CONTINUATION.md) and [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md).

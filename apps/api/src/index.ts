@@ -4,10 +4,11 @@ import express, { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import mongoose from 'mongoose';
+import multer from 'multer';
 import { Server as SocketIOServer } from 'socket.io';
 import { detectMediaCapabilities } from '@framenex/media-engine';
 import { env } from './config/env.js';
-import { connectDatabase } from './db/models.js';
+import { connectDatabase, UserModel, isValidObjectId } from './db/models.js';
 import { verifyAuthToken } from './middleware/auth.js';
 import { attachSocketEventBridge, checkRedisHealth } from './queues/queues.js';
 import { adminRouter } from './routes/admin.routes.js';
@@ -15,6 +16,7 @@ import { aiRouter } from './routes/ai.routes.js';
 import { authRouter } from './routes/auth.routes.js';
 import { docsRouter } from './routes/docs.routes.js';
 import { jobsRouter } from './routes/jobs.routes.js';
+import { mediaGrantRouter } from './routes/media-grants.routes.js';
 import { mediaRouter } from './routes/media.routes.js';
 import { projectsRouter } from './routes/projects.routes.js';
 import { storage } from './storage/storageAdapter.js';
@@ -34,19 +36,25 @@ export async function createApiServer() {
   });
 
   io.use((socket, next) => {
-    const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+    const token = socket.handshake.auth?.token;
     if (typeof token !== 'string') {
       next(new Error('Unauthorized'));
       return;
     }
     const user = verifyAuthToken(token);
-    if (!user) {
+    if (!user || !isValidObjectId(user.id)) {
       next(new Error('Invalid token'));
       return;
     }
-    socket.data.user = user;
-    socket.join(`user:${user.id}`);
-    next();
+    void UserModel.exists({ _id: user.id }).then(async (account) => {
+      if (!account) {
+        next(new Error('Unauthorized'));
+        return;
+      }
+      socket.data.user = user;
+      await socket.join(`user:${user.id}`);
+      next();
+    }).catch(() => next(new Error('Session verification unavailable')));
   });
 
   attachSocketEventBridge(io);
@@ -88,6 +96,7 @@ export async function createApiServer() {
   });
 
   app.use('/api', docsRouter);
+  app.use('/api', mediaGrantRouter);
   app.use('/api/auth', authLimiter, authRouter);
   app.use('/api/projects', projectsRouter);
   app.use('/api/media', mediaRouter);
@@ -96,8 +105,16 @@ export async function createApiServer() {
   app.use('/api/admin', adminRouter);
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('[API Error]', err instanceof Error ? err.message : 'Unknown error');
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Internal server error' });
+    if (err instanceof mongoose.Error.VersionError) {
+      res.status(409).json({ error: 'Project changed. Reload it before editing.' });
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: err.message });
+      return;
+    }
+    console.error('[API Error]', err instanceof Error ? err.name : 'Unknown error');
+    res.status(500).json({ error: 'Internal server error' });
   });
 
   return { app, server, io };

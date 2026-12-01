@@ -4,8 +4,8 @@ Status reflects the complete requirement. The evidence column records limitation
 
 | ID | Requirement | Status | Implementation | Dependencies and providers | Tests | Evidence and remaining work | Git |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| F01 | Security and existing bug fixes | PARTIALLY_IMPLEMENTED | apps/api/src | MongoDB, Redis | T | Production JWT and upload/stream changes compile. Live authorization tests remain blocked. | a83ee2e + working tree |
-| F02 | Genuine autonomous AI Director | PARTIALLY_IMPLEMENTED | packages/ai-engine/src/director.ts | Configured LLM, MongoDB | B, C, I | Planner unit test passed. Bounded execution and live provider evidence pending. | a83ee2e |
+| F01 | Security and existing bug fixes | PARTIALLY_IMPLEMENTED | apps/api/src; apps/web/src; packages/timeline-engine/src/index.ts | MongoDB, Redis | J, Q, T | Local grant, upload and timing regressions passed. Live acceptance, snapshot consistency and remaining security work are open. | 13b6a02 + follow-up |
+| F02 | Genuine autonomous AI Director | PARTIALLY_IMPLEMENTED | packages/ai-engine/src/director.ts; apps/api/src/routes/ai.routes.ts | Configured LLM, MongoDB | B, C, I | Bounded clip and conversation context and reviewed-plan revision binding landed. Live provider and execution lifecycle pending. | 13b6a02 + follow-up |
 | F03 | Complete video understanding | PARTIALLY_IMPLEMENTED | apps/worker/src/index.ts | FFmpeg, STT and vision | L | Technical metadata and audio analysis exist. Visual indexing pending. | a83ee2e |
 | F04 | Real Whisper transcription | REQUIRES_PROVIDER_CONFIGURATION | packages/ai-engine/src/providers/stt.ts | Groq or OpenAI Whisper, or local Whisper | L | Live spoken-audio verification pending. | a83ee2e |
 | F05 | Real stock footage integration | NOT_IMPLEMENTED | — | Licensed stock provider | M | Implement and verify this requirement. | — |
@@ -19,7 +19,7 @@ Status reflects the complete requirement. The evidence column records limitation
 | F13 | Object and motion tracking | NOT_IMPLEMENTED | — | — | O | Implement and verify this requirement. | — |
 | F14 | Background removal | NOT_IMPLEMENTED | — | — | O | Implement and verify this requirement. | — |
 | F15 | Professional audio studio | PARTIALLY_IMPLEMENTED | packages/media-engine/src/index.ts | FFmpeg | P | Audio processing exists. Finish mixer and audio tools. | a83ee2e |
-| F16 | Advanced animated captions | PARTIALLY_IMPLEMENTED | packages/timeline-engine/src/index.ts; packages/media-engine/src/index.ts | FFmpeg | P | SRT and VTT unit test passed. Animation and sequence mapping pending. | a83ee2e |
+| F16 | Advanced animated captions | PARTIALLY_IMPLEMENTED | packages/timeline-engine/src/index.ts; packages/media-engine/src/index.ts | FFmpeg | P | SRT and VTT unit test passed. Clip-scoped source timing passed regression tests. Advanced animation and render parity pending. | a83ee2e |
 | F17 | Multicam editing | NOT_IMPLEMENTED | — | — | O | Implement and verify this requirement. | — |
 | F18 | AI Thumbnail Studio | NOT_IMPLEMENTED | — | — | U | Implement and verify this requirement. | — |
 | F19 | Product Advertisement Studio | NOT_IMPLEMENTED | — | — | U | Implement and verify this requirement. | — |
@@ -39,9 +39,9 @@ Status reflects the complete requirement. The evidence column records limitation
 | F33 | Visual automation builder | NOT_IMPLEMENTED | — | — | Pending | Implement and verify this requirement. | — |
 | F34 | Plugin architecture | NOT_IMPLEMENTED | — | — | Pending | Implement and verify this requirement. | — |
 | F35 | AI resource budget manager | NOT_IMPLEMENTED | — | — | Pending | Implement and verify this requirement. | — |
-| F36 | Cloud storage and signed URLs | PARTIALLY_IMPLEMENTED | apps/api/src/storage/storageAdapter.ts | Local filesystem; object storage for future work | T | Local adapter present. Signed URLs and cloud storage pending. | a83ee2e + working tree |
+| F36 | Cloud storage and signed URLs | PARTIALLY_IMPLEMENTED | apps/api/src/middleware/signedMedia.ts; apps/api/src/storage/storageAdapter.ts | Local filesystem; object storage for future work | T | Scoped local media grants passed expiry and scope tests. Live endpoints and object storage pending. | 13b6a02 + follow-up |
 | F37 | Distributed rendering | PARTIALLY_IMPLEMENTED | apps/worker/src/index.ts | Redis, MongoDB, shared storage | S | Queue workers exist. Multi-worker recovery and shared storage pending. | a83ee2e |
 | F38 | Real-time collaboration | NOT_IMPLEMENTED | — | — | R | Implement and verify this requirement. | — |
 | F39 | Performance optimization | PARTIALLY_IMPLEMENTED | scripts/benchmark.mjs | FFmpeg | Benchmark | 300 operations and 5 s render measured. Larger workloads and profiling pending. | a83ee2e |
-| F40 | Comprehensive testing | PARTIALLY_IMPLEMENTED | tests/acceptance.mjs; packages/*/src/index.test.ts | MongoDB, Redis, browser, providers | A–V | Baseline package tests passed. A–H blocked by localhost connectivity. I–V pending. | a83ee2e |
+| F40 | Comprehensive testing | PARTIALLY_IMPLEMENTED | tests/acceptance.mjs; packages/*/src/index.test.ts | MongoDB, Redis, browser, providers | A–V | 14 local tests passed. Added signed-media and resumable acceptance cases. Live checks blocked by localhost connectivity. | a83ee2e |
 | F41 | Deployment and documentation | PARTIALLY_IMPLEMENTED | infrastructure/; .github/workflows/; DEPLOYMENT.md | Docker, MongoDB, Redis | Build, deployment smoke | Local build passed. Deployment validation pending. | a83ee2e |

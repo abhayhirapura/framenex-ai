@@ -3,6 +3,7 @@ import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Router, Response } from 'express';
 import multer from 'multer';
+import { assembleUpload, chunkBytes, createUploadSession, receivedChunks, storeChunk, UploadError, uploadManifestSchema, withUploadSession } from '../storage/uploadSessions.js';
 import { inspectMagicBytes, probeMediaFile } from '@framenex/media-engine';
 import { env } from '../config/env.js';
 import {
@@ -22,19 +23,153 @@ export const mediaRouter = Router();
 mediaRouter.use(requireAuth);
 
 const tmpUploadDir = path.join(env.LOCAL_STORAGE_PATH, '_tmp_uploads');
-const upload = multer({
-  dest: tmpUploadDir,
-  limits: {
-    fileSize: env.MAX_UPLOAD_MB * 1024 * 1024,
-  },
-});
+const maxUploadBytes = env.MAX_UPLOAD_MB * 1024 * 1024;
+const upload = multer({ dest: tmpUploadDir, limits: { fileSize: maxUploadBytes + 1, files: 1, fields: 2 } });
+const uploadChunk = multer({ dest: tmpUploadDir, limits: { fileSize: chunkBytes + 1, files: 1, fields: 1 } });
 
-const ALLOWED_EXTS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const formats: Record<string, { kind: 'video' | 'audio' | 'image'; mimeType: string; families: string[] }> = {
+  '.mp4': { kind: 'video', mimeType: 'video/mp4', families: ['isobmff'] },
+  '.mov': { kind: 'video', mimeType: 'video/quicktime', families: ['isobmff'] },
+  '.webm': { kind: 'video', mimeType: 'video/webm', families: ['ebml'] },
+  '.mkv': { kind: 'video', mimeType: 'video/x-matroska', families: ['ebml'] },
+  '.m4v': { kind: 'video', mimeType: 'video/mp4', families: ['isobmff'] },
+  '.mp3': { kind: 'audio', mimeType: 'audio/mpeg', families: ['mp3'] },
+  '.wav': { kind: 'audio', mimeType: 'audio/wav', families: ['riff', 'audio'] },
+  '.m4a': { kind: 'audio', mimeType: 'audio/mp4', families: ['isobmff'] },
+  '.aac': { kind: 'audio', mimeType: 'audio/aac', families: ['mp3', 'audio'] },
+  '.ogg': { kind: 'audio', mimeType: 'audio/ogg', families: ['ogg'] },
+  '.png': { kind: 'image', mimeType: 'image/png', families: ['png'] },
+  '.jpg': { kind: 'image', mimeType: 'image/jpeg', families: ['jpeg'] },
+  '.jpeg': { kind: 'image', mimeType: 'image/jpeg', families: ['jpeg'] },
+  '.webp': { kind: 'image', mimeType: 'image/webp', families: ['webp', 'riff'] },
+  '.gif': { kind: 'image', mimeType: 'image/gif', families: ['gif'] },
+};
 
-function inferKind(ext: string, mime: string): 'video' | 'audio' | 'image' {
-  if (['.mp3', '.wav', '.m4a', '.aac', '.ogg'].includes(ext) || mime.startsWith('audio/')) return 'audio';
-  if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) || mime.startsWith('image/')) return 'image';
-  return 'video';
+function getUploadFormat(filename: string) {
+  const ext = path.extname(filename).toLowerCase();
+  const format = formats[ext];
+  if (!format) throw new UploadError(400, 'Unsupported file extension');
+  return { ext, ...format };
+}
+
+async function ownedProject(ownerId: string, projectId: unknown) {
+  if (projectId == null || projectId === '') return null;
+  if (typeof projectId !== 'string' || !isValidObjectId(projectId)) {
+    throw new UploadError(400, 'Invalid target project id');
+  }
+  const project = await ProjectModel.findOne({ _id: projectId, ownerId }).select('workspaceId');
+  if (!project) throw new UploadError(403, 'Target project does not belong to you');
+  return project;
+}
+
+function quotaFilter(ownerId: string, bytes: number) {
+  return {
+    _id: ownerId,
+    $expr: { $lte: [
+      { $add: [{ $ifNull: ['$storageUsedBytes', 0] }, bytes] },
+      { $ifNull: ['$storageQuotaBytes', 5 * 1024 * 1024 * 1024] },
+    ] },
+  };
+}
+
+async function finalizeUpload(
+  actor: NonNullable<AuthedRequest['user']>,
+  file: { filename: string; sizeBytes: number; tempPath: string; projectId?: unknown },
+) {
+  if (file.sizeBytes > maxUploadBytes) throw new UploadError(413, 'Upload exceeds maximum file size');
+  const format = getUploadFormat(file.filename);
+  const project = await ownedProject(actor.id, file.projectId);
+  const magic = await inspectMagicBytes(file.tempPath);
+  if (!magic.valid || !format.families.includes(magic.detectedFamily)) {
+    throw new UploadError(400, 'Invalid media signature for this file extension');
+  }
+  const probe = await probeMediaFile(file.tempPath).catch(() => null);
+  if (!probe || (format.kind === 'audio' ? !probe.hasAudio : probe.width <= 0 || probe.height <= 0)) {
+    throw new UploadError(400, 'File could not be verified as valid media');
+  }
+
+  const reserved = await UserModel.updateOne(quotaFilter(actor.id, file.sizeBytes), { $inc: { storageUsedBytes: file.sizeBytes } });
+  if (reserved.modifiedCount !== 1) throw new UploadError(413, 'Storage quota exceeded');
+
+  const storageKey = `originals/${actor.id}/${crypto.randomUUID()}${format.ext}`;
+  let asset;
+  let stored = false;
+  try {
+    const workspaceId = project?.workspaceId ?? (await WorkspaceModel.findOneAndUpdate(
+      { slug: `studio-${actor.id}`, ownerId: actor.id },
+      { $setOnInsert: {
+        name: `${actor.name}'s Studio`,
+        members: [{ userId: actor.id, role: 'owner' }],
+      } },
+      { upsert: true, new: true },
+    ))._id;
+    const saved = await storage.storeFromTemp(file.tempPath, storageKey);
+    stored = true;
+    asset = await MediaAssetModel.create({
+      workspaceId,
+      ownerId: actor.id,
+      projectId: project?._id ?? null,
+      originalFilename: path.basename(file.filename).slice(0, 160),
+      storageKey,
+      kind: format.kind,
+      mimeType: format.mimeType,
+      sizeBytes: saved.sizeBytes,
+      sha256: saved.sha256,
+      metadata: {
+        durationMs: probe.durationMs,
+        width: probe.width,
+        height: probe.height,
+        fps: probe.fps,
+        videoCodec: probe.videoCodec,
+        audioCodec: probe.audioCodec,
+        hasVideo: probe.hasVideo,
+        hasAudio: probe.hasAudio,
+        bitrate: probe.bitrate,
+      },
+      status: 'processing',
+    });
+  } catch (error) {
+    if (stored) await storage.deleteKey(storageKey);
+    await UserModel.updateOne({ _id: actor.id }, { $inc: { storageUsedBytes: -file.sizeBytes } });
+    throw error;
+  }
+
+  const jobId = crypto.randomBytes(12).toString('hex');
+  const ingestJob = await ProcessingJobModel.create({
+    _id: jobId,
+    bullJobId: jobId,
+    queueName: QUEUE_NAMES.MEDIA_INGEST,
+    type: 'ingest',
+    projectId: project?._id ?? null,
+    mediaAssetId: asset._id,
+    ownerId: actor.id,
+    status: 'queued',
+    progress: 0,
+    stage: 'Queued for thumbnail, waveform & proxy generation',
+    payload: { mediaAssetId: String(asset._id) },
+  });
+
+  try {
+    await mediaIngestQueue.add('ingest-media', {
+      processingJobId: jobId,
+      mediaAssetId: String(asset._id),
+      userId: actor.id,
+    }, { jobId, attempts: 3, backoff: { type: 'exponential', delay: 2000 } });
+  } catch {
+    const failure = { status: 'failed', stage: 'Ingest queue unavailable. Retry the job.' };
+    await ProcessingJobModel.updateOne({ _id: jobId, status: 'queued' }, { $set: failure });
+    Object.assign(ingestJob, failure);
+  }
+  return { asset, ingestJob };
+}
+
+function uploadFailure(error: unknown, res: Response) {
+  if (!(error instanceof UploadError)) throw error;
+  res.status(error.status).json({ error: error.message });
+}
+
+function sessionRoot(req: AuthedRequest) {
+  return path.join(tmpUploadDir, 'sessions', req.user!.id);
 }
 
 mediaRouter.get('/', async (req: AuthedRequest, res: Response) => {
@@ -54,247 +189,109 @@ mediaRouter.post('/upload', upload.single('file'), async (req: AuthedRequest, re
     res.status(400).json({ error: 'No media file uploaded' });
     return;
   }
-
   try {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (!ALLOWED_EXTS.has(ext)) {
-      res.status(400).json({ error: `Unsupported file extension: ${ext || 'none'}` });
-      return;
-    }
-
-    const magic = await inspectMagicBytes(file.path);
-    if (!magic.valid) {
-      res.status(400).json({ error: `Invalid media signature (${magic.detectedFamily}). Upload rejected.` });
-      return;
-    }
-
-    const user = await UserModel.findById(req.user!.id);
-    if (!user) {
-      res.status(404).json({ error: 'User not found' });
-      return;
-    }
-    if (user.storageUsedBytes + file.size > user.storageQuotaBytes) {
-      res.status(413).json({ error: 'Storage quota exceeded' });
-      return;
-    }
-
-    let workspace = await WorkspaceModel.findOne({ ownerId: req.user!.id });
-    if (!workspace) {
-      workspace = await WorkspaceModel.create({
-        name: `${user.name}'s Studio`,
-        slug: `studio-${String(user._id)}`,
-        ownerId: user._id,
-        members: [{ userId: user._id, role: 'owner' }],
-      });
-    }
-
-    const projectId =
-      typeof req.body?.projectId === 'string' && isValidObjectId(req.body.projectId)
-        ? req.body.projectId
-        : null;
-    if (projectId) {
-      const ownsProject = await ProjectModel.exists({ _id: projectId, ownerId: req.user!.id });
-      if (!ownsProject) {
-        res.status(403).json({ error: 'Target project does not belong to you' });
-        return;
-      }
-    }
-
-    const probed = await probeMediaFile(file.path).catch(() => null);
-    if (!probed || (!probed.hasVideo && !probed.hasAudio && probed.width === 0)) {
-      res.status(400).json({ error: 'File could not be verified as valid video, audio, or image media' });
-      return;
-    }
-
-    const kind = inferKind(ext, file.mimetype);
-    const uuid = crypto.randomUUID();
-    const storageKey = `originals/${req.user!.id}/${uuid}${ext}`;
-    const saved = await storage.moveFromTemp(file.path, storageKey);
-
-    const asset = await MediaAssetModel.create({
-      workspaceId: workspace._id,
-      ownerId: req.user!.id,
-      projectId,
-      originalFilename: path.basename(file.originalname).slice(0, 160),
-      storageKey,
-      kind,
-      mimeType: file.mimetype || 'application/octet-stream',
-      sizeBytes: saved.sizeBytes,
-      sha256: saved.sha256,
-      metadata: {
-        durationMs: probed.durationMs,
-        width: probed.width,
-        height: probed.height,
-        fps: probed.fps,
-        videoCodec: probed.videoCodec,
-        audioCodec: probed.audioCodec,
-        hasVideo: probed.hasVideo,
-        hasAudio: probed.hasAudio,
-        bitrate: probed.bitrate,
-      },
-      status: 'processing',
-    });
-
-    await UserModel.findByIdAndUpdate(req.user!.id, { $inc: { storageUsedBytes: saved.sizeBytes } });
-
-    const jobDoc = await ProcessingJobModel.create({
-      queueName: QUEUE_NAMES.MEDIA_INGEST,
-      type: 'ingest',
-      projectId,
-      mediaAssetId: asset._id,
-      ownerId: req.user!.id,
-      status: 'queued',
-      progress: 0,
-      stage: 'Queued for thumbnail, waveform & proxy generation',
-      payload: { mediaAssetId: String(asset._id) },
-    });
-
-    const bullJob = await mediaIngestQueue.add(
-      'ingest-media',
-      {
-        processingJobId: String(jobDoc._id),
-        mediaAssetId: String(asset._id),
-        userId: req.user!.id,
-      },
-      { attempts: 3, backoff: { type: 'exponential', delay: 2000 } }
-    );
-    jobDoc.bullJobId = String(bullJob.id);
-    await jobDoc.save();
-
-    res.status(201).json({ asset, ingestJob: jobDoc });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Media upload failed' });
+    res.status(201).json(await finalizeUpload(req.user!, {
+      filename: file.originalname,
+      sizeBytes: file.size,
+      tempPath: file.path,
+      projectId: req.body?.projectId,
+    }));
+  } catch (error) {
+    uploadFailure(error, res);
   } finally {
-    await fs.rm(file.path, { force: true }).catch(() => undefined);
+    await fs.rm(file.path, { force: true });
   }
 });
 
-// Resumable chunked upload endpoints
 mediaRouter.post('/upload/init', async (req: AuthedRequest, res: Response) => {
-  const filename = String(req.body?.filename || 'upload.mp4');
-  const ext = path.extname(filename).toLowerCase();
-  if (!ALLOWED_EXTS.has(ext)) {
-    res.status(400).json({ error: `Unsupported extension: ${ext}` });
+  const parsed = uploadManifestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Filename, sizeBytes and a SHA-256 checksum are required' });
     return;
   }
-  const uploadId = crypto.randomUUID();
-  const dir = path.join(tmpUploadDir, `chunked-${req.user!.id}-${uploadId}`);
-  await fs.mkdir(dir, { recursive: true });
-  res.status(201).json({ uploadId });
+  try {
+    const manifest = parsed.data;
+    getUploadFormat(manifest.filename);
+    if (manifest.sizeBytes > maxUploadBytes) throw new UploadError(413, 'Upload exceeds maximum file size');
+    await ownedProject(req.user!.id, manifest.projectId);
+    if (!await UserModel.exists(quotaFilter(req.user!.id, manifest.sizeBytes))) {
+      throw new UploadError(413, 'Storage quota exceeded');
+    }
+    res.status(201).json(await createUploadSession(sessionRoot(req), manifest));
+  } catch (error) {
+    uploadFailure(error, res);
+  }
 });
 
-mediaRouter.put('/upload/:uploadId/chunk', upload.single('chunk'), async (req: AuthedRequest, res: Response) => {
-  const uploadId = String(req.params.uploadId).replace(/[^a-zA-Z0-9-]/g, '');
-  const index = Number(req.query.index ?? req.body?.index ?? 0);
-  if (!req.file || !Number.isSafeInteger(index) || index < 0) {
-    if (req.file) await fs.rm(req.file.path, { force: true });
-    res.status(400).json({ error: 'Chunk file and valid index required' });
-    return;
+mediaRouter.get('/upload/:uploadId', async (req: AuthedRequest, res: Response) => {
+  try {
+    await withUploadSession(sessionRoot(req), String(req.params.uploadId), async (dir, manifest) => {
+      const completed = await fs.stat(path.join(dir, 'complete.json')).catch(() => null);
+      res.json({ manifest, received: await receivedChunks(dir, manifest), completed: Boolean(completed) });
+    });
+  } catch (error) {
+    uploadFailure(error, res);
   }
-  const dir = path.join(tmpUploadDir, `chunked-${req.user!.id}-${uploadId}`);
-  await fs.mkdir(dir, { recursive: true });
-  const target = path.join(dir, `${String(index).padStart(6, '0')}.part`);
-  await fs.copyFile(req.file.path, target);
-  await fs.rm(req.file.path, { force: true }).catch(() => undefined);
-  res.json({ receivedIndex: index });
+});
+
+mediaRouter.put('/upload/:uploadId/chunk', uploadChunk.single('chunk'), async (req: AuthedRequest, res: Response) => {
+  const file = req.file;
+  try {
+    const rawIndex = req.query.index ?? req.body?.index;
+    if (!file || typeof rawIndex !== 'string' || !/^\d+$/.test(rawIndex)) {
+      throw new UploadError(400, 'Chunk file and valid index required');
+    }
+    const index = Number(rawIndex);
+    await withUploadSession(sessionRoot(req), String(req.params.uploadId), async (dir, manifest) => {
+      if (await fs.stat(path.join(dir, 'complete.json')).catch(() => null)) {
+        throw new UploadError(409, 'Upload already completed');
+      }
+      await storeChunk(dir, manifest, index, file.path, file.size);
+    });
+    res.json({ receivedIndex: index });
+  } catch (error) {
+    uploadFailure(error, res);
+  } finally {
+    if (file) await fs.rm(file.path, { force: true });
+  }
 });
 
 mediaRouter.post('/upload/:uploadId/complete', async (req: AuthedRequest, res: Response) => {
-  const uploadId = String(req.params.uploadId).replace(/[^a-zA-Z0-9-]/g, '');
-  const filename = String(req.body?.filename || 'video.mp4');
-  const mimeType = String(req.body?.mimeType || 'video/mp4');
-  const ext = path.extname(filename).toLowerCase();
-  if (!ALLOWED_EXTS.has(ext)) {
-    res.status(400).json({ error: 'Unsupported extension' });
-    return;
-  }
-
-  const suppliedProjectId: unknown = req.body?.projectId;
-  let projectId: string | null = null;
-  if (suppliedProjectId != null) {
-    if (typeof suppliedProjectId !== 'string' || !isValidObjectId(suppliedProjectId)) {
-      res.status(400).json({ error: 'Invalid target project id' });
-      return;
-    }
-    if (!await ProjectModel.exists({ _id: suppliedProjectId, ownerId: req.user!.id })) {
-      res.status(403).json({ error: 'Target project does not belong to you' });
-      return;
-    }
-    projectId = suppliedProjectId;
-  }
-
-  const dir = path.join(tmpUploadDir, `chunked-${req.user!.id}-${uploadId}`);
   try {
-    const parts = (await fs.readdir(dir)).filter((f) => f.endsWith('.part')).sort();
-    if (parts.length === 0) {
-      res.status(400).json({ error: 'No chunks uploaded' });
-      return;
-    }
-    const uuid = crypto.randomUUID();
-    const storageKey = `originals/${req.user!.id}/${uuid}${ext}`;
-    const saved = await storage.appendChunks(
-      parts.map((p) => path.join(dir, p)),
-      storageKey
-    );
-    const fullPath = storage.resolveSafePath(storageKey);
-    const magic = await inspectMagicBytes(fullPath);
-    if (!magic.valid) {
-      await storage.deleteKey(storageKey);
-      res.status(400).json({ error: 'Invalid media signature after assembly' });
-      return;
-    }
-    const probed = await probeMediaFile(fullPath);
-    let workspace = await WorkspaceModel.findOne({ ownerId: req.user!.id });
-    if (!workspace) {
-      workspace = await WorkspaceModel.create({
-        name: `${req.user!.name}'s Studio`,
-        slug: `studio-${req.user!.id}`,
-        ownerId: req.user!.id,
-        members: [{ userId: req.user!.id, role: 'owner' }],
+    const result = await withUploadSession(sessionRoot(req), String(req.params.uploadId), async (dir, manifest) => {
+      const receipt = path.join(dir, 'complete.json');
+      const completed = await fs.readFile(receipt, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
       });
-    }
-    const asset = await MediaAssetModel.create({
-      workspaceId: workspace._id,
-      ownerId: req.user!.id,
-      projectId,
-      originalFilename: path.basename(filename).slice(0, 160),
-      storageKey,
-      kind: inferKind(ext, mimeType),
-      mimeType,
-      sizeBytes: saved.sizeBytes,
-      sha256: saved.sha256,
-      metadata: {
-        durationMs: probed.durationMs,
-        width: probed.width,
-        height: probed.height,
-        fps: probed.fps,
-        videoCodec: probed.videoCodec,
-        audioCodec: probed.audioCodec,
-        hasVideo: probed.hasVideo,
-        hasAudio: probed.hasAudio,
-        bitrate: probed.bitrate,
-      },
-      status: 'processing',
+      if (completed) return JSON.parse(completed);
+      const tempPath = path.join(dir, `assembled-${crypto.randomUUID()}`);
+      try {
+        await assembleUpload(dir, manifest, tempPath);
+        const result = await finalizeUpload(req.user!, { ...manifest, tempPath });
+        const pending = path.join(dir, 'receipt.tmp');
+        await fs.writeFile(pending, JSON.stringify(result));
+        await fs.rename(pending, receipt);
+        for (const entry of await fs.readdir(dir)) {
+          if (entry.endsWith('.part')) await fs.rm(path.join(dir, entry), { force: true });
+        }
+        return result;
+      } finally {
+        await fs.rm(tempPath, { force: true });
+      }
     });
-    const jobDoc = await ProcessingJobModel.create({
-      queueName: QUEUE_NAMES.MEDIA_INGEST,
-      type: 'ingest',
-      projectId,
-      mediaAssetId: asset._id,
-      ownerId: req.user!.id,
-      status: 'queued',
-      progress: 0,
-      stage: 'Queued for ingest',
-      payload: { mediaAssetId: String(asset._id) },
-    });
-    await mediaIngestQueue.add('ingest-media', {
-      processingJobId: String(jobDoc._id),
-      mediaAssetId: String(asset._id),
-      userId: req.user!.id,
-    });
-    res.status(201).json({ asset, ingestJob: jobDoc });
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    res.status(201).json(result);
+  } catch (error) {
+    uploadFailure(error, res);
+  }
+});
+
+mediaRouter.delete('/upload/:uploadId', async (req: AuthedRequest, res: Response) => {
+  try {
+    await withUploadSession(sessionRoot(req), String(req.params.uploadId), (dir) => fs.rm(dir, { recursive: true, force: true }));
+    res.sendStatus(204);
+  } catch (error) {
+    uploadFailure(error, res);
   }
 });
 
@@ -348,7 +345,7 @@ mediaRouter.get('/:id/stream', async (req: AuthedRequest, res: Response) => {
       'Content-Type': contentType,
       'Cross-Origin-Resource-Policy': 'cross-origin',
     });
-    createReadStream(filePath, { start, end }).pipe(res);
+    createReadStream(filePath, { start, end }).on('error', (error) => res.destroy(error)).pipe(res);
   } else {
     res.writeHead(200, {
       'Content-Length': stat.size,
@@ -356,7 +353,7 @@ mediaRouter.get('/:id/stream', async (req: AuthedRequest, res: Response) => {
       'Content-Type': contentType,
       'Cross-Origin-Resource-Policy': 'cross-origin',
     });
-    createReadStream(filePath).pipe(res);
+    createReadStream(filePath).on('error', (error) => res.destroy(error)).pipe(res);
   }
 });
 
@@ -378,7 +375,11 @@ mediaRouter.get('/:id/thumbnail', async (req: AuthedRequest, res: Response) => {
   const filePath = storage.resolveSafePath(asset.thumbnailStorageKey);
   res.setHeader('Content-Type', 'image/jpeg');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-  createReadStream(filePath).pipe(res);
+  res.sendFile(filePath, (error) => {
+    if (!error) return;
+    if (res.headersSent) res.destroy(error);
+    else res.status(404).json({ error: 'Thumbnail not found' });
+  });
 });
 
 mediaRouter.get('/:id/transcript', async (req: AuthedRequest, res: Response) => {
@@ -392,7 +393,7 @@ mediaRouter.get('/:id/transcript', async (req: AuthedRequest, res: Response) => 
     res.status(404).json({ error: 'Media asset not found' });
     return;
   }
-  const transcript = await TranscriptModel.findOne({ mediaAssetId: asset._id }).lean();
+  const transcript = await TranscriptModel.findOne({ mediaAssetId: asset._id, ownerId: asset.ownerId }).lean();
   res.json({ transcript });
 });
 

@@ -2,7 +2,9 @@
 
 import React, { useEffect, useMemo, useRef } from 'react';
 import { COLOR_PRESETS, TimelineClip, TimelineDocument, ticksToSeconds } from '@framenex/shared';
-import { mediaStreamUrl } from '@/lib/api';
+import { useMediaUrls } from '@/lib/useMediaUrls';
+
+const streamPath = (id: string) => `/api/media/${id}/stream`;
 
 interface PreviewMonitorProps {
   timeline: TimelineDocument;
@@ -49,6 +51,20 @@ export function PreviewMonitor({
     });
   }, [timeline.clips, timeline.tracks, playheadTicks]);
 
+  const audioClips = useMemo(
+    () => timeline.clips.filter(
+      (clip): clip is TimelineClip & { mediaAssetId: string } => clip.kind === 'audio' && Boolean(clip.mediaAssetId)
+    ),
+    [timeline.clips]
+  );
+  const mediaPaths = Array.from(new Set([
+    ...(activeVisualClip?.mediaAssetId ? [streamPath(activeVisualClip.mediaAssetId)] : []),
+    ...activeAudioClips.map((clip) => streamPath(clip.mediaAssetId!)),
+  ]));
+  const mediaUrls = useMediaUrls(mediaPaths);
+  const visualUrl = activeVisualClip?.mediaAssetId ? mediaUrls[streamPath(activeVisualClip.mediaAssetId)] : undefined;
+  const activeAudioUrls = activeAudioClips.map((clip) => mediaUrls[streamPath(clip.mediaAssetId!)]).join('|');
+
   const activeOverlays = useMemo(() => {
     return timeline.clips.filter(
       (c) =>
@@ -86,7 +102,7 @@ export function PreviewMonitor({
     } else if (!isPlaying && !vid.paused) {
       vid.pause();
     }
-  }, [activeVisualClip, playheadTicks, isPlaying, playbackRate, timeline.tracks]);
+  }, [activeVisualClip, playheadTicks, isPlaying, playbackRate, timeline.tracks, visualUrl]);
 
   // Sync secondary audio tracks (voiceover, music)
   useEffect(() => {
@@ -111,7 +127,7 @@ export function PreviewMonitor({
         el.play().catch(() => undefined);
       }
     }
-  }, [activeAudioClips, isPlaying, playheadTicks, timeline.tracks]);
+  }, [activeAudioClips, isPlaying, playheadTicks, timeline.tracks, activeAudioUrls]);
 
   const filterCss = useMemo(() => {
     if (!activeVisualClip) return 'none';
@@ -139,7 +155,7 @@ export function PreviewMonitor({
         {activeVisualClip?.kind === 'video' && activeVisualClip.mediaAssetId ? (
           <video
             ref={videoRef}
-            src={mediaStreamUrl(activeVisualClip.mediaAssetId, 'original')}
+            src={visualUrl}
             playsInline
             preload="auto"
             className="h-full w-full object-contain"
@@ -147,7 +163,7 @@ export function PreviewMonitor({
           />
         ) : activeVisualClip?.kind === 'image' && activeVisualClip.mediaAssetId ? (
           <img
-            src={mediaStreamUrl(activeVisualClip.mediaAssetId, 'original')}
+            src={visualUrl}
             alt={activeVisualClip.label}
             className="h-full w-full object-contain"
             style={{ filter: filterCss }}
@@ -170,16 +186,14 @@ export function PreviewMonitor({
         )}
 
         {/* Hidden Audio Track Players */}
-        {timeline.clips
-          .filter((c): c is TimelineClip & { mediaAssetId: string } => c.kind === 'audio' && Boolean(c.mediaAssetId))
-          .map((c) => (
+        {audioClips.map((c) => (
             <audio
               key={c.id}
               ref={(el) => {
                 if (el) audioRefs.current.set(c.id, el);
                 else audioRefs.current.delete(c.id);
               }}
-              src={mediaStreamUrl(c.mediaAssetId, 'original')}
+              src={mediaUrls[streamPath(c.mediaAssetId)]}
               preload="auto"
             />
           ))}

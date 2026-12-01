@@ -10,6 +10,8 @@ import {
 import {
   executeEditPlanActions,
   getLLMProviderStatus,
+  mapAssetTiming,
+  type AssetTiming,
   planAIEdit,
   transcribeMediaFile,
 } from '@framenex/ai-engine';
@@ -115,7 +117,8 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
   const schema = z.object({
     instruction: z.string().min(2).max(2000),
     mode: AutopilotModeSchema.default('autopilot'),
-    conversationId: z.string().optional(),
+    conversationId: z.string().regex(/^[a-f0-9]{24}$/i).optional(),
+    expectedRevision: z.number().int().nonnegative().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -124,6 +127,11 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
   }
 
   const project = req.project!;
+  const planRevision = project.__v ?? 0;
+  if (parsed.data.expectedRevision !== undefined && parsed.data.expectedRevision !== planRevision) {
+    res.status(409).json({ error: 'Timeline changed. Reload it before planning an edit.' });
+    return;
+  }
   const user = await UserModel.findById(req.user!.id);
   const mediaIds = Array.from(
     new Set(
@@ -134,8 +142,7 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
   );
 
   // Gather silences & transcripts from media assets (running lightweight probe/analysis on-demand if missing)
-  let allSilences: Array<{ startMs: number; endMs: number; durationMs: number }> = [];
-  let allTranscripts: Array<{ id: string; startMs: number; endMs: number; text: string; speaker: string; words: [] }> = [];
+  const assetTiming: AssetTiming[] = [];
 
   for (const mediaId of mediaIds) {
     const asset = await MediaAssetModel.findOne({ _id: mediaId, ownerId: req.user!.id });
@@ -147,9 +154,8 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
       asset.analysis = { ...asset.analysis, status: 'ready', silences: detected };
       await asset.save();
     }
-    allSilences = allSilences.concat(asset.analysis?.silences || []);
 
-    let tr = await TranscriptModel.findOne({ mediaAssetId: asset._id });
+    let tr = await TranscriptModel.findOne({ mediaAssetId: asset._id, ownerId: req.user!.id });
     if (!tr) {
       const result = await transcribeMediaFile(
         filePath,
@@ -164,22 +170,36 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
         segments: result.segments,
       });
     }
-    allTranscripts = allTranscripts.concat(tr.segments || []);
+    assetTiming.push({
+      mediaAssetId: String(asset._id),
+      silences: asset.analysis?.silences ?? [],
+      transcripts: Array.from(tr.segments ?? [], (segment: AssetTiming['transcripts'][number]) => ({
+        id: segment.id, startMs: segment.startMs, endMs: segment.endMs,
+        text: segment.text, speaker: segment.speaker, words: segment.words ?? [],
+      })),
+    });
   }
+
+  // Only retrieve history from this user and project.
+  let convo = parsed.data.conversationId
+    ? await AIConversationModel.findOne({ _id: parsed.data.conversationId, projectId: project._id, ownerId: req.user!.id })
+    : await AIConversationModel.findOne({ projectId: project._id, ownerId: req.user!.id });
 
   const { plan, providerUsed } = await planAIEdit({
     instruction: parsed.data.instruction,
     timeline: project.timeline,
-    transcripts: allTranscripts,
-    silences: allSilences,
+    transcripts: mapAssetTiming(project.timeline, assetTiming, (entry) => entry.transcripts),
+    silences: mapAssetTiming(project.timeline, assetTiming, (entry) => entry.silences)
+      .map((range) => ({ ...range, durationMs: range.endMs - range.startMs })),
     userMemory: user?.aiMemory,
+    recentMessages: convo?.messages?.slice(-6).flatMap((message: { role?: string; content?: string }) =>
+      (message.role === 'user' || message.role === 'assistant') && typeof message.content === 'string'
+        ? [{ role: message.role, content: message.content }] : []
+    ),
     previousVersionNumber: Math.max(1, (project.activeVersionNumber || 1) - 1),
   });
 
-  // Load or create conversation
-  let convo = parsed.data.conversationId
-    ? await AIConversationModel.findOne({ _id: parsed.data.conversationId, projectId: project._id, ownerId: req.user!.id })
-    : await AIConversationModel.findOne({ projectId: project._id, ownerId: req.user!.id });
+
   if (!convo) {
     convo = await AIConversationModel.create({
       projectId: project._id,
@@ -198,8 +218,7 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
       project,
       userId: req.user!.id,
       plan,
-      silences: allSilences,
-      transcripts: allTranscripts,
+      assetTiming,
       instruction: parsed.data.instruction,
     });
     applied = true;
@@ -223,6 +242,7 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
       plan,
       applied,
       appliedVersionNumber: newVersionNumber,
+      plannedRevision: planRevision,
       createdAt: new Date().toISOString(),
     }
   );
@@ -240,28 +260,39 @@ aiRouter.post('/projects/:id/edit', requireOwnedProject, async (req: AuthedReque
 });
 
 aiRouter.post('/projects/:id/apply-plan', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
-  const parsed = AIEditPlanSchema.safeParse(req.body?.plan);
+  const parsed = z.object({
+    plan: AIEditPlanSchema,
+    expectedRevision: z.number().int().nonnegative().optional(),
+  }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid edit plan schema', details: parsed.error.flatten() });
     return;
   }
 
   const project = req.project!;
+  if (parsed.data.expectedRevision !== undefined && parsed.data.expectedRevision !== (project.__v ?? 0)) {
+    res.status(409).json({ error: 'Timeline changed since this plan was created. Generate a new plan.' });
+    return;
+  }
   const mediaIds = Array.from(
     new Set((project.timeline.clips || []).map((c: any) => c.mediaAssetId).filter(Boolean))
   );
   const assets = await MediaAssetModel.find({ _id: { $in: mediaIds }, ownerId: req.user!.id });
-  const silences = assets.flatMap((a) => a.analysis?.silences || []);
-  const transcripts = (await TranscriptModel.find({ mediaAssetId: { $in: assets.map((asset) => asset._id) }, ownerId: req.user!.id })).flatMap(
-    (t) => t.segments || []
-  );
+  const transcripts = await TranscriptModel.find({
+    mediaAssetId: { $in: assets.map((asset) => asset._id) }, ownerId: req.user!.id,
+  }).lean();
+  const byAsset = new Map(transcripts.map((transcript) => [String(transcript.mediaAssetId), transcript.segments]));
+  const assetTiming: AssetTiming[] = assets.map((asset) => ({
+    mediaAssetId: String(asset._id),
+    silences: asset.analysis?.silences ?? [],
+    transcripts: byAsset.get(String(asset._id)) ?? [],
+  }));
 
   const execResult = await executePlanWithAssets({
     project,
     userId: req.user!.id,
-    plan: parsed.data,
-    silences,
-    transcripts,
+    plan: parsed.data.plan,
+    assetTiming,
     instruction: 'Applied reviewed AI plan',
   });
 
@@ -488,11 +519,10 @@ async function executePlanWithAssets(params: {
   project: any;
   userId: string;
   plan: z.infer<typeof AIEditPlanSchema>;
-  silences: Array<{ startMs: number; endMs: number; durationMs: number }>;
-  transcripts: any[];
+  assetTiming: AssetTiming[];
   instruction: string;
 }) {
-  const { project, userId, plan, silences, transcripts, instruction } = params;
+  const { project, userId, plan, assetTiming, instruction } = params;
   const versions = await TimelineVersionModel.find({ projectId: project._id }).lean();
   const versionMap = new Map(versions.map((v: any) => [v.versionNumber, v.timelineSnapshot]));
 
@@ -533,8 +563,7 @@ async function executePlanWithAssets(params: {
   const result = executeEditPlanActions({
     timeline: project.timeline,
     actions: plan.actions,
-    silences,
-    transcripts,
+    assetTiming,
     musicAssetId,
     musicAssetDurationMs,
     restoreSnapshot: (vNum) => (versionMap.get(vNum) ? structuredClone(versionMap.get(vNum)) : null),

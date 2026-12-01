@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { createReadStream, createWriteStream, promises as fs } from 'node:fs';
+import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { env } from '../config/env.js';
 
@@ -41,31 +41,12 @@ export class LocalStorageAdapter {
     return { fullPath, sha256, sizeBytes: data.length };
   }
 
-  async moveFromTemp(tempPath: string, storageKey: string): Promise<{ fullPath: string; sha256: string; sizeBytes: number }> {
+  async storeFromTemp(tempPath: string, storageKey: string): Promise<{ fullPath: string; sha256: string; sizeBytes: number }> {
     const fullPath = this.resolveSafePath(storageKey);
     await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    await fs.copyFile(tempPath, fullPath);
-    await fs.rm(tempPath, { force: true });
-    const stat = await fs.stat(fullPath);
-    const sha256 = await hashFileSha256(fullPath);
-    return { fullPath, sha256, sizeBytes: stat.size };
-  }
-
-  async appendChunks(chunkPaths: string[], storageKey: string): Promise<{ fullPath: string; sha256: string; sizeBytes: number }> {
-    const fullPath = this.resolveSafePath(storageKey);
-    await fs.mkdir(path.dirname(fullPath), { recursive: true });
-    const out = createWriteStream(fullPath);
-    for (const chunkPath of chunkPaths) {
-      await new Promise<void>((resolve, reject) => {
-        const rs = createReadStream(chunkPath);
-        rs.on('error', reject);
-        rs.on('end', resolve);
-        rs.pipe(out, { end: false });
-      });
-    }
-    await new Promise<void>((resolve) => out.end(resolve));
-    const stat = await fs.stat(fullPath);
-    const sha256 = await hashFileSha256(fullPath);
+    const stat = await fs.stat(tempPath);
+    const sha256 = await hashFileSha256(tempPath);
+    await fs.link(tempPath, fullPath);
     return { fullPath, sha256, sizeBytes: stat.size };
   }
 

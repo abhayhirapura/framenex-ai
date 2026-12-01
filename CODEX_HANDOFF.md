@@ -8,7 +8,7 @@ The working tree exposes the required storage adapter to Git and adds a producti
 
 Direct baseline build passed for all seven workspaces. Post-change API and worker compilation passed. Ten tests passed, including the real render and two new JWT configuration tests. The acceptance run was blocked at the initial API fetch by localhost EPERM. Live media authorization and browser behavior remain unverified.
 
-Baseline commit: `a83ee2e`. The dedicated branch could not be created because Git ref writes were denied. The milestone is in the working tree.
+The earlier audit and hardening pass was checkpointed locally at `13b6a02` on `upgrade/framenex-v2`. See [PROJECT_STATUS.md](PROJECT_STATUS.md) for the follow-up.
 
 ## 1. Project Overview
 FrameNex AI is a production-oriented, AI-native video creation and non-destructive editing SaaS platform built inside `/Users/arjunsinghrajawat/Desktop/framenex-ai`.

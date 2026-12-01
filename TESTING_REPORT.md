@@ -1,5 +1,9 @@
 # FrameNex AI — Testing Report
 
+## Phase 1 follow-up
+
+14 local tests passed. The new signed-media and resumable HTTP assertions were added to the acceptance harness. The harness was blocked at its first API fetch by EPERM. Browser, live queue and provider checks remain unverified.
+
 ## Independent run on December 1, 2026
 
 Eight baseline tests and two production JWT regression tests passed. A–H stopped at the first localhost API call with EPERM. Browser and live provider checks were not run. The following prior-session results are historical. See [AUDIT_REPORT.md](AUDIT_REPORT.md).

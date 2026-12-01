@@ -2,7 +2,7 @@
 
 ## December 2026 hardening
 
-Production requires a randomly generated JWT signing secret of at least 32 bytes. Chunk completion validates the target project owner, and reviewed AI plans fetch transcripts only for owned assets. Live tenant checks and expiring media URLs remain pending. See [AUDIT_REPORT.md](AUDIT_REPORT.md).
+Production requires a randomly generated JWT signing secret of at least 32 bytes. Chunk completion validates the target project owner, and reviewed AI plans fetch transcripts only for owned assets. Media URLs now use resource-scoped grants that expire in ten minutes. Live tenant checks remain pending. See [AUDIT_REPORT.md](AUDIT_REPORT.md).
 
 ## 1. Authentication & Tenant Isolation
 - Passwords hashed using Node's native `crypto.scrypt` with per-user 16-byte random salt and constant-time `crypto.timingSafeEqual` verification.

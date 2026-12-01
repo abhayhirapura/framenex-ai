@@ -23,7 +23,7 @@ import {
   TimelineOperation,
   ticksToSeconds,
 } from '@framenex/shared';
-import { API_BASE, exportDownloadUrl, getStoredToken } from '@/lib/api';
+import { requestMediaUrl } from '@/lib/api';
 
 interface RightInspectorProps {
   projectId: string;
@@ -37,12 +37,13 @@ interface RightInspectorProps {
     content: string;
     reasoning?: string;
     plan?: any;
+    plannedRevision?: number;
     applied?: boolean;
     providerUsed?: string;
   }>;
   aiBusy: boolean;
   onSendAiInstruction: (instruction: string) => void;
-  onApplyReviewedPlan: (plan: any) => void;
+  onApplyReviewedPlan: (plan: any, plannedRevision?: number, messageId?: string) => void;
   onApplyOp: (op: TimelineOperation, saveVersion?: boolean, label?: string) => void;
   onGenerateShorts: () => void;
   shortsBusy: boolean;
@@ -62,6 +63,30 @@ interface RightInspectorProps {
   onStartExport: (opts: { format: string; resolution: string; preset: string; burnCaptions: boolean }) => void;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
+}
+
+function MediaDownload({ path, className, children }: { path: string; className: string; children: React.ReactNode }) {
+  const [error, setError] = React.useState('');
+  const [pending, setPending] = React.useState(false);
+
+  async function download() {
+    setPending(true);
+    setError('');
+    try {
+      window.location.assign(await requestMediaUrl(path));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Download unavailable');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="contents">
+      <button type="button" className={className} disabled={pending} onClick={download}>{children}</button>
+      {error && <span role="alert" className="text-xs text-[var(--danger)]">{error}</span>}
+    </div>
+  );
 }
 
 export function RightInspector(props: RightInspectorProps) {
@@ -181,7 +206,7 @@ export function RightInspector(props: RightInspectorProps) {
                   {m.plan && !m.applied && (
                     <button
                       type="button"
-                      onClick={() => props.onApplyReviewedPlan(m.plan)}
+                      onClick={() => props.onApplyReviewedPlan(m.plan, m.plannedRevision, m.id)}
                       className="mt-1 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
                     >
                       <CheckCircle2 className="h-3 w-3" />
@@ -469,18 +494,18 @@ export function RightInspector(props: RightInspectorProps) {
                 </div>
               </div>
               <div className="flex gap-2 pt-1">
-                <a
-                  href={`${API_BASE}/api/projects/${props.projectId}/captions.srt?token=${encodeURIComponent(getStoredToken() || '')}`}
+                <MediaDownload
+                  path={`/api/projects/${props.projectId}/captions.srt`}
                   className="flex-1 text-center rounded border border-[var(--border-subtle)] py-1.5 hover:bg-[var(--bg-hover)]"
                 >
                   Download .SRT
-                </a>
-                <a
-                  href={`${API_BASE}/api/projects/${props.projectId}/captions.vtt?token=${encodeURIComponent(getStoredToken() || '')}`}
+                </MediaDownload>
+                <MediaDownload
+                  path={`/api/projects/${props.projectId}/captions.vtt`}
                   className="flex-1 text-center rounded border border-[var(--border-subtle)] py-1.5 hover:bg-[var(--bg-hover)]"
                 >
                   Download .VTT
-                </a>
+                </MediaDownload>
               </div>
             </div>
 
@@ -640,13 +665,13 @@ export function RightInspector(props: RightInspectorProps) {
                     <span className="font-semibold uppercase">
                       {ex.format} • {ex.resolution}
                     </span>
-                    <a
-                      href={exportDownloadUrl(ex._id)}
+                    <MediaDownload
+                      path={`/api/exports/${ex._id}/download`}
                       className="inline-flex items-center gap-1 rounded bg-[var(--success)]/15 px-2 py-1 text-[11px] font-medium text-[var(--success)] hover:bg-[var(--success)]/25"
                     >
                       <Download className="h-3 w-3" />
                       Download
-                    </a>
+                    </MediaDownload>
                   </div>
                   <p className="text-[11px] text-[var(--text-muted)]">
                     {(ex.sizeBytes / 1024).toFixed(1)} KB • {(ex.durationMs / 1000).toFixed(1)}s • {ex.encoderUsed}

@@ -1,8 +1,10 @@
 import { Router, Response } from 'express';
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import { CreateProjectSchema, TimelineOperationSchema } from '@framenex/shared';
 import {
   applyOperations,
+  TimelineValidationError,
   createDefaultTimeline,
   exportCaptionsToSRT,
   exportCaptionsToVTT,
@@ -11,6 +13,8 @@ import {
   AuditLogModel,
   BrandKitModel,
   NotificationModel,
+  MediaAssetModel,
+  isValidObjectId,
   ProjectModel,
   TimelineVersionModel,
   WorkspaceModel,
@@ -197,6 +201,7 @@ projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: Authed
     operations: z.array(TimelineOperationSchema).min(1).max(100),
     saveVersion: z.boolean().default(false),
     label: z.string().max(120).optional(),
+    expectedRevision: z.number().int().nonnegative().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -206,6 +211,18 @@ projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: Authed
 
   try {
     const project = req.project!;
+    if (parsed.data.expectedRevision !== undefined && parsed.data.expectedRevision !== (project.__v ?? 0)) {
+      res.status(409).json({ error: 'Timeline changed. Reload the project before editing.' });
+      return;
+    }
+    const newAssets = [...new Set(parsed.data.operations.flatMap((operation) =>
+      operation.type === 'ADD_CLIP' && operation.clip.mediaAssetId ? [operation.clip.mediaAssetId] : []
+    ))];
+    if (newAssets.some((id) => !isValidObjectId(id)) || (newAssets.length > 0 &&
+      await MediaAssetModel.countDocuments({ _id: { $in: newAssets }, ownerId: project.ownerId, workspaceId: project.workspaceId }) !== newAssets.length)) {
+      res.status(403).json({ error: 'Timeline references an unavailable media asset' });
+      return;
+    }
     const updatedTimeline = applyOperations(project.timeline, parsed.data.operations);
     project.timeline = updatedTimeline;
     project.aspectRatio = updatedTimeline.aspectRatio;
@@ -213,9 +230,12 @@ projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: Authed
     project.height = updatedTimeline.height;
     project.fps = updatedTimeline.fps;
 
-    if (parsed.data.saveVersion) {
-      const nextVersion = (project.activeVersionNumber || 1) + 1;
-      project.activeVersionNumber = nextVersion;
+    const nextVersion = parsed.data.saveVersion ? (project.activeVersionNumber || 1) + 1 : null;
+    if (nextVersion !== null) project.activeVersionNumber = nextVersion;
+    project.markModified('timeline');
+    await project.save();
+
+    if (nextVersion !== null) {
       await TimelineVersionModel.create({
         projectId: project._id,
         ownerId: req.user!.id,
@@ -227,11 +247,11 @@ projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: Authed
       });
     }
 
-    project.markModified('timeline');
-    await project.save();
     res.json({ project, timeline: updatedTimeline });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to apply timeline operation' });
+    if (err instanceof mongoose.Error.VersionError) throw err;
+    if (!(err instanceof TimelineValidationError)) throw err;
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -258,6 +278,7 @@ projectsRouter.post('/:id/versions/:versionNumber/restore', requireOwnedProject,
   project.aspectRatio = project.timeline.aspectRatio;
   project.width = project.timeline.width;
   project.height = project.timeline.height;
+  project.fps = project.timeline.fps;
   project.markModified('timeline');
   await project.save();
 

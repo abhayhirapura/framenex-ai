@@ -31,3 +31,7 @@ The harness generated a real FFmpeg fixture, then failed at its first API fetch 
 ## Benchmark
 
 ARM64, eight logical CPUs, 8 GiB RAM, 62 GiB available disk. Node v26.13.1, npm 11.20.0, FFmpeg and FFprobe 9.1. The baseline run measured 355.21 ms for 300 timeline operations and 949 ms for a five-second 720p libx264 render (14,831 bytes). FFmpeg advertised VideoToolbox. The measured render used libx264. API latency was unavailable.
+
+## Phase 1 follow-up
+
+Scoped media grants, upload manifests and checksum assembly, bounded chunks, quota checks, timeline revision conflicts, and asset-scoped AI timing were implemented after checkpoint `13b6a02`. Verification includes local regression tests and production compilation. Live acceptance, database quota contention, socket authorization, and browser playback are still unverified in this sandbox. See [CONTINUATION.md](CONTINUATION.md) for remaining issues.
