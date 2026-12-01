@@ -252,7 +252,7 @@ aiRouter.post('/projects/:id/apply-plan', requireOwnedProject, async (req: Authe
   );
   const assets = await MediaAssetModel.find({ _id: { $in: mediaIds }, ownerId: req.user!.id });
   const silences = assets.flatMap((a) => a.analysis?.silences || []);
-  const transcripts = (await TranscriptModel.find({ mediaAssetId: { $in: mediaIds } })).flatMap(
+  const transcripts = (await TranscriptModel.find({ mediaAssetId: { $in: assets.map((asset) => asset._id) }, ownerId: req.user!.id })).flatMap(
     (t) => t.segments || []
   );
 

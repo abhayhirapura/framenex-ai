@@ -1,5 +1,9 @@
 # FrameNex AI — Engineering Benchmarks
 
+## Independent run on December 1, 2026
+
+The benchmark measured 355.21 ms for 300 timeline operations and 949 ms for a five-second 720p libx264 render (14,831 bytes). FFmpeg reported VideoToolbox availability. API latency was unavailable. Numbers below predate this run.
+
 Measured locally on **Apple Silicon MacBook Air M1** (`arm64`, 8 cores, Node.js `v26.13.1`, FFmpeg `9.1`, MongoDB `7.0.34`, Redis `8.12.0`).
 
 | Benchmark | Measured Result | Notes |

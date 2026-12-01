@@ -186,7 +186,8 @@ mediaRouter.post('/upload/init', async (req: AuthedRequest, res: Response) => {
 mediaRouter.put('/upload/:uploadId/chunk', upload.single('chunk'), async (req: AuthedRequest, res: Response) => {
   const uploadId = String(req.params.uploadId).replace(/[^a-zA-Z0-9-]/g, '');
   const index = Number(req.query.index ?? req.body?.index ?? 0);
-  if (!req.file || !Number.isInteger(index) || index < 0) {
+  if (!req.file || !Number.isSafeInteger(index) || index < 0) {
+    if (req.file) await fs.rm(req.file.path, { force: true });
     res.status(400).json({ error: 'Chunk file and valid index required' });
     return;
   }
@@ -206,6 +207,20 @@ mediaRouter.post('/upload/:uploadId/complete', async (req: AuthedRequest, res: R
   if (!ALLOWED_EXTS.has(ext)) {
     res.status(400).json({ error: 'Unsupported extension' });
     return;
+  }
+
+  const suppliedProjectId: unknown = req.body?.projectId;
+  let projectId: string | null = null;
+  if (suppliedProjectId != null) {
+    if (typeof suppliedProjectId !== 'string' || !isValidObjectId(suppliedProjectId)) {
+      res.status(400).json({ error: 'Invalid target project id' });
+      return;
+    }
+    if (!await ProjectModel.exists({ _id: suppliedProjectId, ownerId: req.user!.id })) {
+      res.status(403).json({ error: 'Target project does not belong to you' });
+      return;
+    }
+    projectId = suppliedProjectId;
   }
 
   const dir = path.join(tmpUploadDir, `chunked-${req.user!.id}-${uploadId}`);
@@ -241,7 +256,7 @@ mediaRouter.post('/upload/:uploadId/complete', async (req: AuthedRequest, res: R
     const asset = await MediaAssetModel.create({
       workspaceId: workspace._id,
       ownerId: req.user!.id,
-      projectId: isValidObjectId(String(req.body?.projectId || '')) ? req.body.projectId : null,
+      projectId,
       originalFilename: path.basename(filename).slice(0, 160),
       storageKey,
       kind: inferKind(ext, mimeType),
@@ -264,6 +279,7 @@ mediaRouter.post('/upload/:uploadId/complete', async (req: AuthedRequest, res: R
     const jobDoc = await ProcessingJobModel.create({
       queueName: QUEUE_NAMES.MEDIA_INGEST,
       type: 'ingest',
+      projectId,
       mediaAssetId: asset._id,
       ownerId: req.user!.id,
       status: 'queued',
@@ -311,10 +327,17 @@ mediaRouter.get('/:id/stream', async (req: AuthedRequest, res: Response) => {
   const contentType = useProxy ? 'video/mp4' : asset.mimeType || 'application/octet-stream';
 
   if (range) {
-    const parts = range.replace(/bytes=/, '').split('-');
-    const start = parseInt(parts[0], 10);
-    const end = parts[1] ? Math.min(stat.size - 1, parseInt(parts[1], 10)) : stat.size - 1;
-    if (Number.isNaN(start) || start >= stat.size) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+    const first = match?.[1] || '';
+    const last = match?.[2] || '';
+    const start = first ? Number(first) : Math.max(0, stat.size - Number(last));
+    const end = first && last ? Math.min(stat.size - 1, Number(last)) : stat.size - 1;
+    if (
+      !match || (!first && !last) ||
+      (first && !Number.isSafeInteger(Number(first))) ||
+      (last && !Number.isSafeInteger(Number(last))) ||
+      start >= stat.size || end < start
+    ) {
       res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
       return;
     }

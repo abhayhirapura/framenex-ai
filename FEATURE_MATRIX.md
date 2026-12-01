@@ -1,43 +1,37 @@
-# FrameNex AI — Feature Matrix
+# FrameNex AI feature matrix
 
-Status Legend:
-- **Implemented and Verified**: Built, exercised against real data/FFmpeg/API, and verified passing.
-- **Implemented but Untested**: Code written, awaiting end-to-end verification.
-- **In Progress**: Actively being built in the current phase.
-- **Requires Provider Configuration**: Integration implemented, needs external API key/binary to activate cloud mode.
-- **Planned**: Scheduled for a later phase.
-- **Blocked**: Cannot proceed due to missing external dependency/permission.
+Independent evidence from the December 2026 audit and first hardening pass. See [Audit report](AUDIT_REPORT.md) for the baseline and [Requirements traceability](REQUIREMENTS_TRACEABILITY.md) for F01–F41.
 
-| Area | Feature | Status | Notes |
+| Area | Feature | Status | Evidence |
 | --- | --- | --- | --- |
-| **Foundation** | Monorepo workspaces & shared TypeScript config | Implemented and Verified | 7 workspaces build cleanly |
-| **Foundation** | MongoDB schemas & indexes | Implemented and Verified | 12 Mongoose models connected & exercised |
-| **Foundation** | Local filesystem storage adapter | Implemented and Verified | Path-traversal guarded + SHA-256 |
-| **Foundation** | S3-compatible object storage adapter | Requires Provider Configuration | Env schema ready; local driver active |
-| **Auth & Security** | JWT registration/login/session validation | Implemented and Verified | Scrypt + HS256 JWT + rate limiter |
-| **Auth & Security** | Clerk authentication adapter | Requires Provider Configuration | Optional when Clerk keys configured |
-| **Auth & Security** | Onboarding preferences & skip flow | Implemented and Verified | Browser verified `/onboarding` |
-| **Auth & Security** | Tenant/project ownership isolation & RBAC | Implemented and Verified | Test G (`403` cross-user isolation) |
-| **UI / Landing** | Premium dark/light theme & landing page | Implemented and Verified | Browser verified at `1280x800` |
-| **UI / Dashboard** | Dashboard, folders, search, favorites, trash | Implemented and Verified | Browser verified + API tested |
-| **Timeline Engine** | Tick-based non-destructive model (30,000 ticks/s) | Implemented and Verified | 5 unit tests + E2E tests |
-| **Timeline Engine** | Trim, split, move, reorder, ripple delete, undo/redo | Implemented and Verified | Unit + Test A verified |
-| **Timeline Engine** | Version snapshots & AI Time Machine restore | Implemented and Verified | Test H verified |
-| **Media Engine** | Multipart & resumable chunked upload + magic-byte check | Implemented and Verified | Multipart & spoof rejection verified; chunked route implemented |
-| **Media Engine** | Thumbnail, waveform & 540p proxy generation | Implemented and Verified | Ingest BullMQ worker verified |
-| **Media Engine** | Apple Silicon `h264_videotoolbox` + `libx264` export | Implemented and Verified | `653ms` 720p render verified |
-| **Media Engine** | Silence detection & scene detection | Implemented and Verified | FFmpeg `silencedetect` & scene filter |
-| **Media Engine** | Deterministic post-export QA checks (FFprobe/FFmpeg) | Implemented and Verified | Duration, res, volumedetect, blackdetect |
-| **AI Autopilot** | Provider adapters (Groq / OpenAI / Heuristic Planner) | Implemented and Verified | Heuristic verified; Groq/OpenAI require keys |
-| **AI Autopilot** | Structured tool calling & validation | Implemented and Verified | Zod + TimelineValidationError |
-| **AI Autopilot** | Suggest / Review / Full Autopilot modes | Implemented and Verified | Test B & UI verified |
-| **Conversational AI** | Project-aware chat, Hindi/English/Hinglish, revision | Implemented and Verified | Test C verified |
-| **Caption Studio** | STT transcription (Groq/OpenAI/Whisper + fallback) | Implemented and Verified | Speech-activity fallback verified; Whisper requires key/bin |
-| **Caption Studio** | Word/sentence captions, SRT/VTT export, ASS burn-in | Implemented and Verified | Unit + Test B/C/D verified |
-| **Audio Studio** | Volume, fades, ducking, loudnorm, denoise (`afftdn`) | Implemented and Verified | FFmpeg render graph verified |
-| **Prompt-to-Video** | Script, storyboard, macOS `say`/cloud TTS, music, captions | Implemented and Verified | Test D end-to-end MP4 verified |
-| **Prompt-to-Video** | External generative video/image providers (Runway/Replicate) | Requires Provider Configuration | Marked clearly in UI & docs |
-| **Shorts Studio** | Long-to-short extraction & 9:16 vertical reframe | Implemented and Verified | Test E verified |
-| **Brand & Templates** | Brand kits (colors, fonts, watermark) | Implemented but Untested | API & Dashboard UI implemented |
-| **Admin** | Admin dashboard, queue health, audit logs | Implemented but Untested | `/api/admin/overview` & `/admin` UI built |
-| **Collaboration** | Shared workspaces, comments, review links | Planned | Workspace schema created; live collab UI planned |
+| **Foundation** | Monorepo workspaces & shared TypeScript config  | IMPLEMENTED_AND_VERIFIED | Four packages and both Node apps compiled, web production build passed. |
+| **Foundation** | MongoDB schemas & indexes  | IMPLEMENTED_BUT_UNTESTED | Models inspected. Live MongoDB checks blocked. |
+| **Foundation** | Local filesystem storage adapter  | IMPLEMENTED_BUT_UNTESTED | Adapter compiles and is eligible for version control. Live storage workflow blocked. |
+| **Foundation** | S3-compatible object storage adapter  | NOT_IMPLEMENTED | Local adapter is wired. |
+| **Auth & Security** | JWT registration/login/session validation  | IMPLEMENTED_BUT_UNTESTED | Production secret regression tests passed. Live auth blocked. |
+| **Auth & Security** | Clerk authentication adapter  | NOT_IMPLEMENTED | Built-in JWT is wired. |
+| **Auth & Security** | Onboarding preferences & skip flow  | IMPLEMENTED_BUT_UNTESTED | Browser workflow pending. |
+| **Auth & Security** | Tenant/project ownership isolation & RBAC  | PARTIALLY_IMPLEMENTED | Owner checks present. Chunk completion and reviewed-plan transcript scope hardened. Live tests pending. |
+| **UI / Landing** | Premium dark/light theme & landing page  | IMPLEMENTED_BUT_UNTESTED | Web build passed. Browser workflow pending. |
+| **UI / Dashboard** | Dashboard, folders, search, favorites, trash  | IMPLEMENTED_BUT_UNTESTED | Browser and API verification pending. |
+| **Timeline Engine** | Tick-based non-destructive model (30,000 ticks/s)  | IMPLEMENTED_AND_VERIFIED | Core timeline unit tests passed. |
+| **Timeline Engine** | Trim, split, move, reorder, ripple delete, undo/redo  | PARTIALLY_IMPLEMENTED | Operation tests passed for trim, split, reorder and ripple remove. End-to-end editor verification pending. |
+| **Timeline Engine** | Version snapshots & AI Time Machine restore  | IMPLEMENTED_BUT_UNTESTED | Restore code inspected. Test H blocked. |
+| **Media Engine** | Multipart & resumable chunked upload + magic-byte check  | PARTIALLY_IMPLEMENTED | Both upload paths exist. Chunk manifest, checksums, limits and reliable retry remain open. |
+| **Media Engine** | Thumbnail, waveform & 540p proxy generation  | IMPLEMENTED_BUT_UNTESTED | Ingest worker exists. Live worker test blocked. |
+| **Media Engine** | Apple Silicon `h264_videotoolbox` + `libx264` export  | PARTIALLY_IMPLEMENTED | Real libx264 export and QA passed. VideoToolbox encoder advertised by FFmpeg. |
+| **Media Engine** | Silence detection & scene detection  | IMPLEMENTED_BUT_UNTESTED | FFmpeg analysis code exists. Representative fixtures pending. |
+| **Media Engine** | Deterministic post-export QA checks (FFprobe/FFmpeg)  | IMPLEMENTED_AND_VERIFIED | Media unit test rendered procedural video and ran QA. |
+| **AI Autopilot** | Provider adapters (Groq / OpenAI / Heuristic Planner)  | PARTIALLY_IMPLEMENTED | Deterministic planner passed. Live provider calls pending. |
+| **AI Autopilot** | Structured tool calling & validation  | PARTIALLY_IMPLEMENTED | Plans and timeline ops are schema validated. Full authorized tool registry pending. |
+| **AI Autopilot** | Suggest / Review / Full Autopilot modes  | PARTIALLY_IMPLEMENTED | Mode endpoints exist. Test B blocked. |
+| **Conversational AI** | Project-aware chat, Hindi/English/Hinglish, revision  | PARTIALLY_IMPLEMENTED | Rule-based follow-up planner passed. Live conversation persistence and multilingual tests pending. |
+| **Caption Studio** | STT transcription (Groq/OpenAI/Whisper + fallback)  | REQUIRES_PROVIDER_CONFIGURATION | Whisper adapters present. Live transcription pending. Speech activity is a separate fallback. |
+| **Caption Studio** | Word/sentence captions, SRT/VTT export, ASS burn-in  | PARTIALLY_IMPLEMENTED | SRT and VTT unit test passed. Advanced captions and parity pending. |
+| **Audio Studio** | Volume, fades, ducking, loudnorm, denoise (`afftdn`)  | PARTIALLY_IMPLEMENTED | Render graph has audio processing. Feature-level and browser tests pending. |
+| **Prompt-to-Video** | Script, storyboard, macOS `say`/cloud TTS, music, captions  | PARTIALLY_IMPLEMENTED | Storyboard unit test passed. Generated composition and provenance verification pending. |
+| **Prompt-to-Video** | External generative video/image providers (Runway/Replicate)  | NOT_IMPLEMENTED | No original image/video generation integration verified. |
+| **Shorts Studio** | Long-to-short extraction & 9:16 vertical reframe  | PARTIALLY_IMPLEMENTED | Shorts flow exists. Content-based selection and test E pending. |
+| **Brand & Templates** | Brand kits (colors, fonts, watermark)  | PARTIALLY_IMPLEMENTED | Brand kit routes exist. Full template workflow pending. |
+| **Admin** | Admin dashboard, queue health, audit logs  | IMPLEMENTED_BUT_UNTESTED | Admin UI and API exist. Live verification pending. |
+| **Collaboration** | Shared workspaces, comments, review links  | PLANNED | Workspace models exist. Shared live editing pending. |

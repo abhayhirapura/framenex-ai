@@ -1,5 +1,9 @@
 # FrameNex AI — Testing Report
 
+## Independent run on December 1, 2026
+
+Eight baseline tests and two production JWT regression tests passed. A–H stopped at the first localhost API call with EPERM. Browser and live provider checks were not run. The following prior-session results are historical. See [AUDIT_REPORT.md](AUDIT_REPORT.md).
+
 ## 1. Automated Package Unit & FFmpeg Render Tests (`npm test`)
 Executed on Apple Silicon (`arm64`, macOS, Node `v26.13.1`, FFmpeg `9.1`):
 

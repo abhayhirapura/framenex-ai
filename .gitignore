@@ -23,7 +23,7 @@ npm-debug.log*
 .cache/
 
 # Local media storage, proxies, renders, databases & test artifacts
-storage/
+/storage/
 uploads/
 exports/
 proxies/

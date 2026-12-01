@@ -1,16 +1,13 @@
-# FrameNex AI — Project Status
+# FrameNex AI project status
 
-**Current Milestone:** Milestone 1–6 Complete & Verified (Core Platform, Non-Destructive Editor, AI Autopilot, Prompt-to-Video, Shorts Extraction, Worker Queues, Security Isolation, and Apple Silicon Benchmarks)
+## December 1, 2026 independent milestone
 
-## Verified Runtime Stack
-- Node.js `v26.13.1`, npm `11.20.0`
-- MongoDB `v7.0.34` (`127.0.0.1:27017`)
-- Redis `v8.12.0` (`127.0.0.1:6379`)
-- FFmpeg & FFprobe `v9.1` with Apple Silicon `h264_videotoolbox`
-- macOS `/usr/bin/say` TTS integration
+Phase 0 baseline recorded in [AUDIT_REPORT.md](AUDIT_REPORT.md). All 41 features are tracked in [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md). Phase 1 is in progress.
 
-## Verification Summary
-- All 7 monorepo workspaces compile cleanly (`npm run build`).
-- Unit & media engine tests pass (`8 / 8` across `timeline-engine`, `media-engine`, `ai-engine`).
-- All Mandatory Acceptance Tests (A–H) pass against the live API, Worker, MongoDB, Redis, and FFmpeg.
-- Browser UI flows verified cleanly with zero console or network errors.
+The working tree exposes the required storage adapter to Git and adds a production JWT configuration guard, owner checks in chunked completion and reviewed-plan transcript lookup, and byte-range validation. There are no database migrations or new dependencies.
+
+Direct baseline build passed for all seven workspaces. Post-change API and worker compilation passed. Ten tests passed, including the real render and two new JWT configuration tests. The acceptance run was blocked at the initial API fetch by localhost EPERM. Live media authorization and browser behavior remain unverified.
+
+Baseline commit: `a83ee2e`. The dedicated branch could not be created because Git ref writes were denied. The milestone is in the working tree.
+
+See [CONTINUATION.md](CONTINUATION.md) for the next implementation unit.

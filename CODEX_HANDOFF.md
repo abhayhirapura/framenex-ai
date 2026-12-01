@@ -1,5 +1,15 @@
 # FrameNex AI — Codex / Agent Handoff
 
+## December 1, 2026 independent milestone
+
+Phase 0 baseline recorded in [AUDIT_REPORT.md](AUDIT_REPORT.md). All 41 features are tracked in [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md). Phase 1 is in progress.
+
+The working tree exposes the required storage adapter to Git and adds a production JWT configuration guard, owner checks in chunked completion and reviewed-plan transcript lookup, and byte-range validation. There are no database migrations or new dependencies.
+
+Direct baseline build passed for all seven workspaces. Post-change API and worker compilation passed. Ten tests passed, including the real render and two new JWT configuration tests. The acceptance run was blocked at the initial API fetch by localhost EPERM. Live media authorization and browser behavior remain unverified.
+
+Baseline commit: `a83ee2e`. The dedicated branch could not be created because Git ref writes were denied. The milestone is in the working tree.
+
 ## 1. Project Overview
 FrameNex AI is a production-oriented, AI-native video creation and non-destructive editing SaaS platform built inside `/Users/arjunsinghrajawat/Desktop/framenex-ai`.
 
@@ -12,10 +22,12 @@ FrameNex AI is a production-oriented, AI-native video creation and non-destructi
 - `apps/worker`: BullMQ workers (`media-ingest`, `media-analyze`, `ai-tasks`, `render-export`) with cancellation via Redis PubSub and temp directory cleanup.
 - `apps/web`: Next.js App Router studio UI (Landing, Auth, Onboarding, Dashboard, 3-pane Multi-Track Editor + AI Copilot + Time Machine + Export Center, Prompt-to-Video Studio, Admin Monitor).
 
-## 3. Verified vs Remaining Work
-- **Implemented & Verified**: Auth/RBAC, tenant isolation, project CRUD, multipart upload + magic-byte/FFprobe validation, manual timeline editing (trim/split/reorder/ripple-delete), undo/redo, AI Time Machine restore, AI Autopilot & conversational revision, Prompt-to-Video with TTS + music + captions, 9:16 Shorts extraction, BullMQ cancellation & retry, real MP4/WebM/audio/SRT/VTT rendering & deterministic QA.
-- **Requires Provider Configuration**: Cloud LLM (`GROQ_API_KEY` / `OPENAI_API_KEY`), Cloud Whisper (`GROQ_API_KEY` / `OPENAI_API_KEY`), Cloud TTS (`ELEVENLABS_API_KEY`), Stock media (`PEXELS_API_KEY` / `PIXABAY_API_KEY`), Generative video (`RUNWAY_API_KEY` / `REPLICATE_API_TOKEN`), Clerk (`CLERK_SECRET_KEY`), S3 (`STORAGE_DRIVER=s3`, `S3_*`).
-- **Remaining / Planned**: Real-time multi-user CRDT/presence collaboration, timestamped review comments UI, Pexels/Pixabay B-roll auto-insertion, and automated Playwright/browser CI suite.
+## 3. Verification and remaining work
+
+- The independent audit reproduced the build, eight existing package tests, the real render and benchmark. The first hardening pass added two passing production JWT tests.
+- Acceptance A–H, database isolation, worker recovery, and browser flows were blocked or unverified in this environment.
+- Live LLM, Whisper, and TTS verification needs an approved provider or compatible local setup. Stock media, original video generation, Clerk integration, cloud storage, and real-time collaboration require implementation.
+- See [FEATURE_MATRIX.md](FEATURE_MATRIX.md) and [CONTINUATION.md](CONTINUATION.md) for current coverage and the next milestone.
 
 ## 4. Required Environment Variables (No Secrets)
 See `.env.example` for all supported variables. Copy to `.env` before running locally.
