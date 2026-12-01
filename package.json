@@ -1,0 +1,29 @@
+{
+  "name": "framenex-ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FrameNex AI — Autonomous AI Video Production Platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run build --workspace=@framenex/shared && npm run build --workspace=@framenex/timeline-engine && npm run build --workspace=@framenex/media-engine && npm run build --workspace=@framenex/ai-engine",
+    "build": "npm run build:packages && npm run build --workspace=@framenex/api && npm run build --workspace=@framenex/worker && npm run build --workspace=@framenex/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "dev:api": "npm run dev --workspace=@framenex/api",
+    "dev:worker": "npm run dev --workspace=@framenex/worker",
+    "dev:web": "npm run dev --workspace=@framenex/web",
+    "dev": "npx concurrently -n API,WORKER,WEB -c cyan,yellow,magenta \"npm run dev:api\" \"npm run dev:worker\" \"npm run dev:web\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "concurrently": "^9.1.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

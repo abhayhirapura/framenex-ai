@@ -1,0 +1,118 @@
+import http from 'node:http';
+import cors from 'cors';
+import express, { NextFunction, Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import mongoose from 'mongoose';
+import { Server as SocketIOServer } from 'socket.io';
+import { detectMediaCapabilities } from '@framenex/media-engine';
+import { env } from './config/env.js';
+import { connectDatabase } from './db/models.js';
+import { verifyAuthToken } from './middleware/auth.js';
+import { attachSocketEventBridge, checkRedisHealth } from './queues/queues.js';
+import { adminRouter } from './routes/admin.routes.js';
+import { aiRouter } from './routes/ai.routes.js';
+import { authRouter } from './routes/auth.routes.js';
+import { docsRouter } from './routes/docs.routes.js';
+import { jobsRouter } from './routes/jobs.routes.js';
+import { mediaRouter } from './routes/media.routes.js';
+import { projectsRouter } from './routes/projects.routes.js';
+import { storage } from './storage/storageAdapter.js';
+
+export async function createApiServer() {
+  await storage.ensureInitialized();
+  await connectDatabase(env.MONGODB_URI);
+
+  const app = express();
+  const server = http.createServer(app);
+  const allowedOrigins = env.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean);
+  const io = new SocketIOServer(server, {
+    cors: {
+      origin: allowedOrigins,
+      credentials: true,
+    },
+  });
+
+  io.use((socket, next) => {
+    const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+    if (typeof token !== 'string') {
+      next(new Error('Unauthorized'));
+      return;
+    }
+    const user = verifyAuthToken(token);
+    if (!user) {
+      next(new Error('Invalid token'));
+      return;
+    }
+    socket.data.user = user;
+    socket.join(`user:${user.id}`);
+    next();
+  });
+
+  attachSocketEventBridge(io);
+
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })
+  );
+  app.use(
+    cors({
+      origin: allowedOrigins,
+      credentials: true,
+    })
+  );
+  app.use(express.json({ limit: '4mb' }));
+
+  const authLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  app.get('/health', async (_req, res) => {
+    const [redisOk, caps] = await Promise.all([checkRedisHealth(), detectMediaCapabilities()]);
+    const mongoOk = mongoose.connection.readyState === 1;
+    res.status(mongoOk && redisOk ? 200 : 503).json({
+      status: mongoOk && redisOk ? 'ok' : 'degraded',
+      services: {
+        mongodb: mongoOk,
+        redis: redisOk,
+        ffmpeg: caps.ffmpegAvailable,
+        ffprobe: caps.ffprobeAvailable,
+        videoToolbox: caps.hasVideoToolbox,
+      },
+      uptimeSeconds: Math.round(process.uptime()),
+    });
+  });
+
+  app.use('/api', docsRouter);
+  app.use('/api/auth', authLimiter, authRouter);
+  app.use('/api/projects', projectsRouter);
+  app.use('/api/media', mediaRouter);
+  app.use('/api/ai', aiRouter);
+  app.use('/api', jobsRouter);
+  app.use('/api/admin', adminRouter);
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('[API Error]', err instanceof Error ? err.message : 'Unknown error');
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Internal server error' });
+  });
+
+  return { app, server, io };
+}
+
+// Start directly unless imported for integration tests
+if (process.argv[1]?.endsWith('index.ts') || process.argv[1]?.endsWith('index.js')) {
+  createApiServer()
+    .then(({ server }) => {
+      server.listen(env.PORT, () => {
+        console.log(`FrameNex AI API listening on http://localhost:${env.PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start FrameNex AI API', err);
+      process.exit(1);
+    });
+}

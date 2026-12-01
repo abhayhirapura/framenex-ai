@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const API = process.env.API_URL || 'http://localhost:4000';
+
+async function req(method, endpoint, { token, body, formData } = {}) {
+  const headers = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body && !formData) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API}${endpoint}`, {
+    method,
+    headers,
+    body: formData ? formData : body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = text;
+  }
+  return { status: res.status, data: json, headers: res.headers };
+}
+
+async function waitForJob(jobId, token, timeoutMs = 90_000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const res = await req('GET', `/api/jobs/${jobId}`, { token });
+    assert.equal(res.status, 200);
+    const job = res.data.job;
+    if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
+      return job;
+    }
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  throw new Error(`Timed out waiting for job ${jobId}`);
+}
+
+async function createSampleVideoWithPause(outPath) {
+  // 6 seconds total: 2s tone (440Hz), 2s silence, 2s tone (523Hz)
+  await execFileAsync('ffmpeg', [
+    '-y',
+    '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=6',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+    '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=2',
+    '-f', 'lavfi', '-i', 'sine=frequency=523:duration=2',
+    '-filter_complex', '[1:a][2:a][3:a]concat=n=3:v=0:a=1[a]',
+    '-map', '0:v', '-map', '[a]',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '96k',
+    outPath,
+  ]);
+}
+
+async function runAcceptanceSuite() {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'framenex-e2e-'));
+  const sampleVideoPath = path.join(tmpDir, 'sample-with-pause.mp4');
+  const fakeVideoPath = path.join(tmpDir, 'spoofed.mp4');
+  const timings = {};
+
+  try {
+    console.log('Generating real test video fixture with FFmpeg...');
+    await createSampleVideoWithPause(sampleVideoPath);
+    const originalSha256 = crypto.createHash('sha256').update(await fs.readFile(sampleVideoPath)).digest('hex');
+    await fs.writeFile(fakeVideoPath, 'NOT A REAL MP4 FILE - SECURITY TEST');
+
+    // Health check
+    const health = await req('GET', '/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.data.services.mongodb, true);
+    assert.equal(health.data.services.redis, true);
+    assert.equal(health.data.services.ffmpeg, true);
+    console.log('✓ Health check passed');
+
+    // Register User A & User B
+    const suffix = Date.now();
+    const regA = await req('POST', '/api/auth/register', {
+      body: { name: 'Creator Alpha', email: `alpha-${suffix}@test.local`, password: 'Password123!' },
+    });
+    assert.equal(regA.status, 201);
+    const tokenA = regA.data.token;
+
+    const regB = await req('POST', '/api/auth/register', {
+      body: { name: 'Creator Beta', email: `beta-${suffix}@test.local`, password: 'Password123!' },
+    });
+    assert.equal(regB.status, 201);
+    const tokenB = regB.data.token;
+
+    // Security check: invalid magic bytes rejected
+    const badForm = new FormData();
+    badForm.append('file', new Blob([await fs.readFile(fakeVideoPath)], { type: 'video/mp4' }), 'spoofed.mp4');
+    const badUpload = await req('POST', '/api/media/upload', { token: tokenA, formData: badForm });
+    assert.equal(badUpload.status, 400);
+    console.log('✓ Spoofed non-media upload rejected (magic-byte check)');
+
+    // Upload real video as User A
+    const tUploadStart = Date.now();
+    const form = new FormData();
+    form.append('file', new Blob([await fs.readFile(sampleVideoPath)], { type: 'video/mp4' }), 'sample.mp4');
+    const uploadRes = await req('POST', '/api/media/upload', { token: tokenA, formData: form });
+    assert.equal(uploadRes.status, 201);
+    const asset = uploadRes.data.asset;
+    timings.uploadMs = Date.now() - tUploadStart;
+    assert.equal(asset.sha256, originalSha256);
+    await waitForJob(uploadRes.data.ingestJob._id, tokenA);
+    console.log(`✓ Media uploaded & ingested (${timings.uploadMs}ms)`);
+
+    // Create Project A
+    const projRes = await req('POST', '/api/projects', {
+      token: tokenA,
+      body: { title: 'Acceptance Test A', mode: 'manual_editor', aspectRatio: '16:9' },
+    });
+    assert.equal(projRes.status, 201);
+    const projectId = projRes.data.project._id;
+
+    // --- TEST A: Manual Editing (Add, Trim, Split, Reorder, Export MP4) ---
+    const addRes = await req('POST', `/api/projects/${projectId}/timeline/ops`, {
+      token: tokenA,
+      body: {
+        saveVersion: true,
+        label: 'Add sample clip',
+        operations: [
+          {
+            type: 'ADD_CLIP',
+            clip: {
+              id: 'c1',
+              trackId: 'track-video-1',
+              mediaAssetId: asset._id,
+              kind: 'video',
+              label: 'sample.mp4',
+              timelineStartTicks: 0,
+              durationTicks: 180_000,
+              sourceStartTicks: 0,
+              sourceDurationTicks: 180_000,
+              speed: 1,
+              reversed: false,
+            },
+          },
+          { type: 'TRIM_CLIP', clipId: 'c1', durationTicks: 150_000 },
+          { type: 'SPLIT_CLIP', clipId: 'c1', splitTick: 60_000, newClipId: 'c2' },
+          { type: 'REORDER_CLIPS', trackId: 'track-video-1', orderedClipIds: ['c2', 'c1'] },
+        ],
+      },
+    });
+    assert.equal(addRes.status, 200);
+    assert.equal(addRes.data.timeline.clips.length, 2);
+
+    const tRenderStart = Date.now();
+    const expResA = await req('POST', `/api/projects/${projectId}/export`, {
+      token: tokenA,
+      body: { format: 'mp4', resolution: '480p', preset: 'web', burnCaptions: false },
+    });
+    assert.equal(expResA.status, 202);
+    const jobA = await waitForJob(expResA.data.job._id, tokenA);
+    assert.equal(jobA.status, 'completed');
+    timings.manualRenderMs = Date.now() - tRenderStart;
+
+    const exportsResA = await req('GET', `/api/projects/${projectId}/exports`, { token: tokenA });
+    const latestExportA = exportsResA.data.exports[0];
+    assert.ok(latestExportA.durationMs >= 4300 && latestExportA.durationMs <= 5700, `Unexpected duration ${latestExportA.durationMs}`);
+    assert.equal(latestExportA.qaReport.passed, true);
+    console.log(`✓ TEST A (Manual Editing + MP4 Export) passed (${timings.manualRenderMs}ms, ${latestExportA.durationMs}ms duration)`);
+
+    // --- TEST B: AI Editing ---
+    const projBRes = await req('POST', '/api/projects', {
+      token: tokenA,
+      body: { title: 'Acceptance Test B AI', mode: 'autopilot', aspectRatio: '16:9' },
+    });
+    const projectBId = projBRes.data.project._id;
+    await req('POST', `/api/projects/${projectBId}/timeline/ops`, {
+      token: tokenA,
+      body: {
+        saveVersion: true,
+        operations: [
+          {
+            type: 'ADD_CLIP',
+            clip: {
+              id: 'raw-1',
+              trackId: 'track-video-1',
+              mediaAssetId: asset._id,
+              kind: 'video',
+              label: 'sample.mp4',
+              timelineStartTicks: 0,
+              durationTicks: 180_000,
+              sourceStartTicks: 0,
+              sourceDurationTicks: 180_000,
+            },
+          },
+        ],
+      },
+    });
+
+    const aiResB = await req('POST', `/api/ai/projects/${projectBId}/edit`, {
+      token: tokenA,
+      body: {
+        instruction: 'Remove unnecessary pauses, add subtitles and improve the audio.',
+        mode: 'autopilot',
+      },
+    });
+    assert.equal(aiResB.status, 200);
+    assert.equal(aiResB.data.applied, true);
+    const clipsB = aiResB.data.project.timeline.clips;
+    assert.ok(clipsB.some((c) => c.kind === 'caption'), 'AI should add caption clips');
+    assert.ok(clipsB.some((c) => c.audio?.denoise && c.audio?.normalizeLoudness), 'AI should enable audio cleanup');
+    console.log('✓ TEST B (AI Autopilot silence removal + captions + audio enhancement) passed');
+
+    // --- TEST C: Conversational Revision ---
+    const aiResC = await req('POST', `/api/ai/projects/${projectBId}/edit`, {
+      token: tokenA,
+      body: {
+        instruction: 'Make subtitles yellow and reduce background music to 20%',
+        mode: 'autopilot',
+      },
+    });
+    assert.equal(aiResC.status, 200);
+    assert.equal(aiResC.data.project.timeline.captionStyle.color, '#FACC15');
+    const musicTrack = aiResC.data.project.timeline.tracks.find((t) => t.type === 'music');
+    assert.equal(musicTrack.volume, 0.2);
+    console.log('✓ TEST C (Conversational Revision) passed');
+
+    // --- TEST H: Version History ---
+    const versRes = await req('GET', `/api/projects/${projectBId}/versions`, { token: tokenA });
+    assert.ok(versRes.data.versions.length >= 3);
+    const restoreRes = await req('POST', `/api/projects/${projectBId}/versions/2/restore`, { token: tokenA });
+    assert.equal(restoreRes.status, 200);
+    assert.equal(restoreRes.data.project.timeline.clips.filter((c) => c.kind === 'caption').length, 0);
+    // Verify original media stream still returns valid bytes matching original SHA256
+    const streamRes = await fetch(`${API}/api/media/${asset._id}/stream`, {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(streamRes.status, 200);
+    const downloadedSha = crypto.createHash('sha256').update(Buffer.from(await streamRes.arrayBuffer())).digest('hex');
+    assert.equal(downloadedSha, originalSha256);
+    console.log('✓ TEST H (Version History restore + original media immutability) passed');
+
+    // --- TEST D: Prompt-to-Video ---
+    const ptvRes = await req('POST', '/api/ai/prompt-to-video', {
+      token: tokenA,
+      body: {
+        prompt: 'Create a thirty-second motivational video about discipline with narration and captions.',
+        durationSeconds: 15,
+        aspectRatio: '16:9',
+        style: 'motivational',
+        language: 'en',
+        includeVoiceover: true,
+        includeMusic: true,
+      },
+    });
+    assert.equal(ptvRes.status, 202);
+    const ptvJob = await waitForJob(ptvRes.data.job._id, tokenA, 90_000);
+    assert.equal(ptvJob.status, 'completed');
+    const ptvExport = await req('POST', `/api/projects/${ptvRes.data.project._id}/export`, {
+      token: tokenA,
+      body: { format: 'mp4', resolution: '480p', preset: 'youtube', burnCaptions: true },
+    });
+    assert.equal(ptvExport.status, 202);
+    const ptvRenderJob = await waitForJob(ptvExport.data.job._id, tokenA, 90_000);
+    assert.equal(ptvRenderJob.status, 'completed');
+    console.log('✓ TEST D (Prompt-to-Video + TTS + Music + Captions + MP4 Export) passed');
+
+    // --- TEST E: Shorts Generation ---
+    const shortsRes = await req('POST', `/api/ai/projects/${projectId}/shorts`, {
+      token: tokenA,
+      body: { count: 2, clipDurationSeconds: 10 },
+    });
+    assert.equal(shortsRes.status, 201);
+    assert.ok(shortsRes.data.shorts.length >= 1);
+    assert.equal(shortsRes.data.shorts[0].project.aspectRatio, '9:16');
+    console.log('✓ TEST E (Vertical 9:16 Shorts Generation) passed');
+
+    // --- TEST F: Recovery (Cancel & Retry) ---
+    const expCancelRes = await req('POST', `/api/projects/${projectBId}/export`, {
+      token: tokenA,
+      body: { format: 'mp4', resolution: '720p', preset: 'youtube', burnCaptions: true },
+    });
+    assert.equal(expCancelRes.status, 202);
+    const cancelJobId = expCancelRes.data.job._id;
+    const cancelRes = await req('POST', `/api/jobs/${cancelJobId}/cancel`, { token: tokenA });
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.data.job.status, 'cancelled');
+    const retryRes = await req('POST', `/api/jobs/${cancelJobId}/retry`, { token: tokenA });
+    assert.equal(retryRes.status, 200);
+    const retried = await waitForJob(cancelJobId, tokenA, 90_000);
+    assert.equal(retried.status, 'completed');
+    console.log('✓ TEST F (Job Cancellation & Safe Retry) passed');
+
+    // --- TEST G: Security Cross-User Isolation ---
+    const crossProject = await req('GET', `/api/projects/${projectId}`, { token: tokenB });
+    assert.equal(crossProject.status, 403);
+    const crossMedia = await req('GET', `/api/media/${asset._id}/stream`, { token: tokenB });
+    assert.equal(crossMedia.status, 403);
+    const crossExport = await req('GET', `/api/exports/${latestExportA._id}/download`, { token: tokenB });
+    assert.equal(crossExport.status, 403);
+    console.log('✓ TEST G (Cross-user data isolation) passed');
+
+    console.log('\nALL MANDATORY ACCEPTANCE TESTS (A-H) PASSED!', timings);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+runAcceptanceSuite().catch((err) => {
+  console.error('Acceptance test failed:', err);
+  process.exit(1);
+});

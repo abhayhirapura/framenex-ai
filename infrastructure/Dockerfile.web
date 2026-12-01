@@ -1,0 +1,10 @@
+FROM node:22-alpine
+WORKDIR /app
+COPY package.json tsconfig.base.json ./
+COPY packages/shared ./packages/shared
+COPY packages/timeline-engine ./packages/timeline-engine
+COPY apps/web ./apps/web
+RUN npm install --workspace=@framenex/web --include-workspace-root
+RUN npm run build --workspace=@framenex/shared && npm run build --workspace=@framenex/timeline-engine && npm run build --workspace=@framenex/web
+EXPOSE 3000
+CMD ["npm", "run", "start", "--workspace=@framenex/web"]

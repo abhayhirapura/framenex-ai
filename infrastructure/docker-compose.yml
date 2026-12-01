@@ -1,0 +1,60 @@
+services:
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  api:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.api
+    ports:
+      - "4000:4000"
+    env_file:
+      - ../.env
+    environment:
+      - MONGODB_URI=mongodb://mongodb:27017/framenex_ai
+      - REDIS_URL=redis://redis:6379
+    depends_on:
+      - mongodb
+      - redis
+    volumes:
+      - media_storage:/app/storage
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.worker
+    env_file:
+      - ../.env
+    environment:
+      - MONGODB_URI=mongodb://mongodb:27017/framenex_ai
+      - REDIS_URL=redis://redis:6379
+      - VIDEO_ENCODER=libx264
+    depends_on:
+      - mongodb
+      - redis
+    volumes:
+      - media_storage:/app/storage
+
+  web:
+    build:
+      context: ..
+      dockerfile: infrastructure/Dockerfile.web
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:4000
+    depends_on:
+      - api
+
+volumes:
+  mongo_data:
+  media_storage:

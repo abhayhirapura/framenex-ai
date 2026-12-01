@@ -1,0 +1,313 @@
+'use client';
+
+import React, { useRef } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Lock,
+  Scissors,
+  Trash2,
+  Unlock,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  TICKS_PER_SECOND,
+  TimelineClip,
+  TimelineDocument,
+  TimelineOperation,
+  formatTicksToTimecode,
+  ticksToSeconds,
+} from '@framenex/shared';
+import { getTimelineDurationTicks } from '@framenex/timeline-engine';
+
+interface TimelinePanelProps {
+  timeline: TimelineDocument;
+  playheadTicks: number;
+  selectedClipId: string | null;
+  zoomPxPerSec: number;
+  mediaMap: Map<string, { waveformPeaks?: number[] }>;
+  onSeek: (ticks: number) => void;
+  onSelectClip: (clipId: string | null) => void;
+  onApplyOp: (op: TimelineOperation, saveVersion?: boolean, label?: string) => void;
+  onSplitAtPlayhead: () => void;
+  onZoomChange: (px: number) => void;
+}
+
+export function TimelinePanel({
+  timeline,
+  playheadTicks,
+  selectedClipId,
+  zoomPxPerSec,
+  mediaMap,
+  onSeek,
+  onSelectClip,
+  onApplyOp,
+  onSplitAtPlayhead,
+  onZoomChange,
+}: TimelinePanelProps) {
+  const lanesRef = useRef<HTMLDivElement>(null);
+
+  const totalTicks = Math.max(TICKS_PER_SECOND * 15, getTimelineDurationTicks(timeline) + TICKS_PER_SECOND * 5);
+  const totalSec = ticksToSeconds(totalTicks);
+  const trackWidthPx = Math.max(700, Math.round(totalSec * zoomPxPerSec));
+
+  function handleRulerClick(e: React.MouseEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, e.clientX - rect.left);
+    const sec = x / zoomPxPerSec;
+    onSeek(Math.round(sec * TICKS_PER_SECOND));
+  }
+
+  function nudgeClip(clip: TimelineClip, deltaSec: number) {
+    const nextTicks = Math.max(0, clip.timelineStartTicks + Math.round(deltaSec * TICKS_PER_SECOND));
+    onApplyOp({ type: 'MOVE_CLIP', clipId: clip.id, timelineStartTicks: nextTicks }, true, 'Move Clip');
+  }
+
+  function reorderClip(clip: TimelineClip, direction: -1 | 1) {
+    const trackClips = timeline.clips
+      .filter((c) => c.trackId === clip.trackId)
+      .sort((a, b) => a.timelineStartTicks - b.timelineStartTicks);
+    const idx = trackClips.findIndex((c) => c.id === clip.id);
+    const targetIdx = idx + direction;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= trackClips.length) return;
+    const ids = trackClips.map((c) => c.id);
+    [ids[idx], ids[targetIdx]] = [ids[targetIdx], ids[idx]];
+    onApplyOp({ type: 'REORDER_CLIPS', trackId: clip.trackId, orderedClipIds: ids }, true, 'Reorder Clips');
+  }
+
+  const selectedClip = timeline.clips.find((c) => c.id === selectedClipId) || null;
+  const playheadLeftPx = ticksToSeconds(playheadTicks) * zoomPxPerSec;
+
+  const trackColors: Record<string, string> = {
+    video: '#4F46E5',
+    broll: '#6366F1',
+    image: '#8B5CF6',
+    audio: '#0284C7',
+    music: '#16A34A',
+    sfx: '#0D9488',
+    text: '#D97706',
+    captions: '#CA8A04',
+  };
+
+  return (
+    <section className="flex flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] h-[280px] shrink-0 select-none">
+      {/* Timeline Action Bar */}
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onSplitAtPlayhead}
+            title="Split selected or active clip at playhead (S)"
+            className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 hover:border-[var(--border-strong)] cursor-pointer"
+          >
+            <Scissors className="h-3.5 w-3.5 text-[var(--cyan)]" />
+            Split
+          </button>
+          {selectedClip && (
+            <>
+              <button
+                type="button"
+                onClick={() => reorderClip(selectedClip, -1)}
+                title="Swap earlier on track"
+                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Earlier
+              </button>
+              <button
+                type="button"
+                onClick={() => reorderClip(selectedClip, 1)}
+                title="Swap later on track"
+                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                Later
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => nudgeClip(selectedClip, -0.5)}
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                -0.5s
+              </button>
+              <button
+                type="button"
+                onClick={() => nudgeClip(selectedClip, 0.5)}
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                +0.5s
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onApplyOp({ type: 'REMOVE_CLIP', clipId: selectedClip.id, ripple: true }, true, 'Ripple Delete');
+                  onSelectClip(null);
+                }}
+                className="inline-flex items-center gap-1 rounded border border-[var(--danger)]/40 bg-[var(--danger)]/10 px-2.5 py-1 text-[var(--danger)] hover:bg-[var(--danger)]/20 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Ripple Delete
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-[var(--cyan)]">{formatTicksToTimecode(playheadTicks, timeline.fps)}</span>
+          <label className="flex items-center gap-1.5 text-[var(--text-muted)]">
+            Zoom
+            <input
+              type="range"
+              min={16}
+              max={120}
+              value={zoomPxPerSec}
+              onChange={(e) => onZoomChange(Number(e.target.value))}
+              className="w-24 accent-[var(--accent)]"
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Tracks + Scrollable Lanes */}
+      <div className="flex flex-1 min-h-0 overflow-hidden">
+        {/* Track Headers */}
+        <div className="w-48 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] overflow-y-auto">
+          <div className="h-6 border-b border-[var(--border-subtle)] px-2 flex items-center text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+            Tracks
+          </div>
+          {timeline.tracks.map((tr) => (
+            <div
+              key={tr.id}
+              className="h-9 border-b border-[var(--border-subtle)] px-2 flex items-center justify-between gap-1 text-xs"
+            >
+              <span className="truncate font-medium text-[var(--text-secondary)]" title={tr.name}>
+                {tr.name}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onApplyOp({ type: 'UPDATE_TRACK', trackId: tr.id, patch: { locked: !tr.locked } })}
+                  title={tr.locked ? 'Unlock' : 'Lock'}
+                  className={`p-0.5 rounded cursor-pointer ${tr.locked ? 'text-[var(--warning)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`}
+                >
+                  {tr.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onApplyOp({ type: 'UPDATE_TRACK', trackId: tr.id, patch: { muted: !tr.muted } })}
+                  title={tr.muted ? 'Unmute' : 'Mute'}
+                  className={`p-0.5 rounded cursor-pointer ${tr.muted ? 'text-[var(--danger)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`}
+                >
+                  {tr.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onApplyOp({ type: 'UPDATE_TRACK', trackId: tr.id, patch: { visible: !tr.visible } })}
+                  title={tr.visible ? 'Hide' : 'Show'}
+                  className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {tr.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Scrollable Ruler + Clip Lanes */}
+        <div ref={lanesRef} className="flex-1 overflow-auto relative bg-[var(--bg-canvas)]">
+          <div style={{ width: trackWidthPx }} className="relative min-h-full">
+            {/* Time Ruler */}
+            <div
+              onClick={handleRulerClick}
+              className="sticky top-0 z-20 h-6 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] cursor-pointer flex items-end"
+            >
+              {Array.from({ length: Math.ceil(totalSec) + 1 }).map((_, sec) => {
+                const showLabel = zoomPxPerSec >= 35 || sec % 5 === 0;
+                return (
+                  <div
+                    key={sec}
+                    style={{ left: sec * zoomPxPerSec }}
+                    className="absolute bottom-0 h-2.5 border-l border-[var(--border-strong)]"
+                  >
+                    {showLabel && (
+                      <span className="ml-1 text-[10px] font-mono text-[var(--text-muted)]">{sec}s</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Playhead Needle */}
+            <div
+              style={{ left: playheadLeftPx }}
+              className="pointer-events-none absolute top-0 bottom-0 z-30 w-0.5 bg-red-500"
+            >
+              <div className="h-3 w-3 -translate-x-[5px] bg-red-500 rotate-45 -mt-1" />
+            </div>
+
+            {/* Track Rows */}
+            {timeline.tracks.map((tr) => {
+              const clips = timeline.clips.filter((c) => c.trackId === tr.id);
+              const color = trackColors[tr.type] || '#6366F1';
+              return (
+                <div
+                  key={tr.id}
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const sec = Math.max(0, (e.clientX - rect.left) / zoomPxPerSec);
+                      onSeek(Math.round(sec * TICKS_PER_SECOND));
+                    }
+                  }}
+                  className="relative h-9 border-b border-[var(--border-subtle)]/70"
+                >
+                  {clips.map((clip) => {
+                    const leftPx = ticksToSeconds(clip.timelineStartTicks) * zoomPxPerSec;
+                    const widthPx = Math.max(18, ticksToSeconds(clip.durationTicks) * zoomPxPerSec);
+                    const isSelected = clip.id === selectedClipId;
+                    const peaks = clip.mediaAssetId ? mediaMap.get(clip.mediaAssetId)?.waveformPeaks : undefined;
+
+                    return (
+                      <div
+                        key={clip.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectClip(clip.id);
+                        }}
+                        style={{
+                          left: leftPx,
+                          width: widthPx,
+                          backgroundColor: color,
+                        }}
+                        className={`absolute top-1 bottom-1 rounded-md px-1.5 flex items-center overflow-hidden cursor-pointer text-[11px] font-medium text-white shadow-sm ${
+                          isSelected ? 'ring-2 ring-white' : 'opacity-90 hover:opacity-100'
+                        }`}
+                        title={`${clip.label} (${ticksToSeconds(clip.durationTicks).toFixed(2)}s)`}
+                      >
+                        {peaks && peaks.length > 0 && (
+                          <div className="pointer-events-none absolute inset-0 flex items-end gap-px opacity-30 px-0.5">
+                            {peaks.slice(0, 48).map((p, i) => (
+                              <div
+                                key={i}
+                                className="flex-1 bg-white"
+                                style={{ height: `${Math.max(12, Math.round(p * 100))}%` }}
+                              />
+                            ))}
+                          </div>
+                        )}
+                        <span className="relative z-10 truncate">{clip.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
