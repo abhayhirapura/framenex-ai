@@ -43,14 +43,18 @@ async function waitForJob(jobId, token, timeoutMs = 90_000) {
 }
 
 async function createSampleVideoWithPause(outPath) {
-  // 6 seconds total: 2s tone (440Hz), 2s silence, 2s tone (523Hz)
+  // Use spoken audio so subtitle acceptance exercises actual transcription.
+  const first = path.join(path.dirname(outPath), 'first.wav');
+  const second = path.join(path.dirname(outPath), 'second.wav');
+  await execFileAsync('espeak-ng', ['-v', 'en-us', '-w', first, 'This is a video test.']);
+  await execFileAsync('espeak-ng', ['-v', 'en-us', '-w', second, 'Now we edit captions.']);
   await execFileAsync('ffmpeg', [
     '-y',
     '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=6',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+    '-i', first,
     '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=2',
-    '-f', 'lavfi', '-i', 'sine=frequency=523:duration=2',
-    '-filter_complex', '[1:a][2:a][3:a]concat=n=3:v=0:a=1[a]',
+    '-i', second,
+    '-filter_complex', '[1:a]apad,atrim=duration=2[first];[3:a]apad,atrim=duration=2[second];[first][2:a][second]concat=n=3:v=0:a=1[a]',
     '-map', '0:v', '-map', '[a]',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '96k',
@@ -119,6 +123,22 @@ async function runAcceptanceSuite() {
     assert.equal(projRes.status, 201);
     const projectId = projRes.data.project._id;
 
+    const review = `/api/projects/${projectId}/review`;
+    assert.equal((await req('GET', review, { token: tokenB })).status, 404);
+    assert.equal((await req('POST', review + '/access', {
+      token: tokenA, body: { email: `beta-${suffix}@test.local` },
+    })).status, 204);
+    const roster = await req('GET', review + '/access', { token: tokenA });
+    assert.equal(roster.status, 200);
+    const reviewerId = roster.data.reviewers[0]._id;
+    const sharedNote = await req('POST', review, { token: tokenB, body: { tick: 0, text: 'Review the opening' } });
+    assert.equal(sharedNote.status, 201);
+    const notePath = review + '/' + sharedNote.data.comment._id;
+    assert.equal((await req('PATCH', notePath, { token: tokenB, body: { resolved: true } })).status, 403);
+    assert.equal((await req('PATCH', notePath, { token: tokenA, body: { resolved: true } })).status, 200);
+    assert.equal((await req('DELETE', review + '/access/' + reviewerId, { token: tokenA })).status, 204);
+    assert.equal((await req('GET', review, { token: tokenB })).status, 404);
+
     // --- TEST A: Manual Editing (Add, Trim, Split, Reorder, Export MP4) ---
     const addRes = await req('POST', `/api/projects/${projectId}/timeline/ops`, {
       token: tokenA,
@@ -150,6 +170,45 @@ async function runAcceptanceSuite() {
     });
     assert.equal(addRes.status, 200);
     assert.equal(addRes.data.timeline.clips.length, 2);
+    const importBody = { title: 'Imported timeline', timeline: addRes.data.timeline };
+    const unauthorizedImport = await req('POST', '/api/projects', { token: tokenB, body: importBody });
+    assert.equal(unauthorizedImport.status, 403);
+    const imported = await req('POST', '/api/projects', { token: tokenA, body: importBody });
+    assert.equal(imported.status, 201);
+    assert.notEqual(imported.data.project._id, projectId);
+    assert.deepEqual(imported.data.project.timeline.clips, addRes.data.timeline.clips);
+
+    const editorPath = `/api/projects/${projectId}/collaborative-editor`;
+    const editPath = `/api/projects/${projectId}/timeline/ops`;
+    const assetPath = `/api/media/${asset._id}/stream`;
+    assert.equal((await req('GET', editorPath, { token: tokenB })).status, 404);
+    assert.equal((await req('POST', editorPath + '/access', {
+      token: tokenA, body: { email: `beta-${suffix}@test.local` },
+    })).status, 204);
+    const sharedTimeline = await req('GET', editorPath, { token: tokenB });
+    assert.equal(sharedTimeline.status, 200);
+    const expectedRevision = sharedTimeline.data.project.__v;
+    const changes = [{ type: 'UPDATE_CLIP_AUDIO', clipId: 'c1', audio: { volume: 0.75 } }];
+    assert.equal((await req('POST', editPath, {
+      token: tokenB, body: { operations: changes, expectedRevision, saveVersion: true },
+    })).status, 200);
+    assert.equal((await req('POST', editPath, {
+      token: tokenA, body: { operations: changes, expectedRevision },
+    })).status, 409);
+    assert.equal((await req('POST', editPath, {
+      token: tokenB,
+      body: { operations: [{ type: 'REMOVE_CLIP', clipId: 'c1' }], expectedRevision: expectedRevision + 1 },
+    })).status, 403);
+    const collaboratorGrant = await req('POST', '/api/media-grants', {
+      token: tokenB, body: { path: assetPath },
+    });
+    assert.equal(collaboratorGrant.status, 200);
+    const editorRoster = await req('GET', editorPath + '/access', { token: tokenA });
+    assert.equal(editorRoster.status, 200);
+    const editorId = editorRoster.data.editors[0]._id;
+    assert.equal((await req('DELETE', editorPath + '/access/' + editorId, { token: tokenA })).status, 204);
+    assert.equal((await req('GET', editorPath, { token: tokenB })).status, 404);
+    assert.equal((await req('GET', assetPath + '?grant=' + encodeURIComponent(collaboratorGrant.data.grant))).status, 403);
 
     const tRenderStart = Date.now();
     const expResA = await req('POST', `/api/projects/${projectId}/export`, {
@@ -207,6 +266,18 @@ async function runAcceptanceSuite() {
     assert.equal(aiResB.data.applied, true);
     const clipsB = aiResB.data.project.timeline.clips;
     assert.ok(clipsB.some((c) => c.kind === 'caption'), 'AI should add caption clips');
+    const transcriptB = await req('GET', `/api/media/${asset._id}/transcript`, { token: tokenA });
+    assert.match(transcriptB.data.transcript?.provider ?? '', /whisper/,
+      'Subtitle acceptance requires actual Whisper transcription');
+    const sourceTranscript = transcriptB.data.transcript;
+    const correction = { segmentId: sourceTranscript.segments[0].id, revision: sourceTranscript.__v, text: 'This is a video test.' };
+    const transcriptPath = `/api/media/${asset._id}/transcript`;
+    assert.equal((await req('PATCH', transcriptPath, { token: tokenB, body: correction })).status, 404);
+    const corrected = await req('PATCH', transcriptPath, { token: tokenA, body: correction });
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.data.transcript.segments[0].text, correction.text);
+    assert.deepEqual(corrected.data.transcript.segments[0].words, []);
+    assert.equal((await req('PATCH', transcriptPath, { token: tokenA, body: correction })).status, 409);
     assert.ok(clipsB.some((c) => c.audio?.denoise && c.audio?.normalizeLoudness), 'AI should enable audio cleanup');
     console.log('✓ TEST B (AI Autopilot silence removal + captions + audio enhancement) passed');
 
@@ -286,6 +357,7 @@ async function runAcceptanceSuite() {
     assert.equal(cancelRes.data.job.status, 'cancelled');
     const retryRes = await req('POST', `/api/jobs/${cancelJobId}/retry`, { token: tokenA });
     assert.equal(retryRes.status, 200);
+    assert.notEqual(retryRes.data.job.bullJobId, expCancelRes.data.job.bullJobId);
     const retried = await waitForJob(cancelJobId, tokenA, 90_000);
     assert.equal(retried.status, 'completed');
     console.log('✓ TEST F (Job Cancellation & Safe Retry) passed');
@@ -299,6 +371,28 @@ async function runAcceptanceSuite() {
     assert.equal(crossExport.status, 403);
     console.log('✓ TEST G (Cross-user data isolation) passed');
 
+    // Review playback scopes a grant to one published render and rechecks publication on every seek.
+    assert.equal((await req('POST', review + '/access', {
+      token: tokenA, body: { email: `beta-${suffix}@test.local` },
+    })).status, 204);
+    const playbackPath = review + '/playback';
+    assert.equal((await req('PUT', playbackPath, { token: tokenA,
+      body: { exportId: latestExportA._id, timeMs: 1000, playing: false },
+    })).status, 200);
+    const sharedReview = await req('GET', review, { token: tokenB });
+    assert.equal(sharedReview.data.playback.timeMs, 1000);
+    const reviewStream = `/api/exports/${latestExportA._id}/review-stream`;
+    const reviewGrant = await req('POST', '/api/media-grants', { token: tokenB, body: { path: reviewStream } });
+    assert.equal(reviewGrant.status, 200);
+    const reviewUrl = `${API}${reviewStream}?grant=${encodeURIComponent(reviewGrant.data.grant)}`;
+    const rangeHeaders = { Range: 'bytes=0-15' };
+    const reviewBytes = await fetch(reviewUrl, { headers: rangeHeaders });
+    assert.equal(reviewBytes.status, 206);
+    assert.equal((await reviewBytes.arrayBuffer()).byteLength, 16);
+    assert.equal((await req('DELETE', review + '/access/' + reviewerId, { token: tokenA })).status, 204);
+    assert.equal((await fetch(reviewUrl, { headers: rangeHeaders })).status, 404);
+    console.log('✓ Shared review playback grant and revocation passed');
+
     // Signed media URLs use the same owner checks as bearer-authenticated requests.
     const streamPath = `/api/media/${asset._id}/stream`;
     const foreignGrant = await req('POST', '/api/media-grants', { token: tokenB, body: { path: streamPath } });
@@ -308,7 +402,15 @@ async function runAcceptanceSuite() {
     const grant = encodeURIComponent(ownerGrant.data.grant);
     const signedStream = await fetch(`${API}${streamPath}?grant=${grant}`, { headers: { Range: 'bytes=0-31' } });
     assert.equal(signedStream.status, 206);
-    assert.equal((await signedStream.arrayBuffer()).byteLength, 32);
+    const sampleBytes = await fs.readFile(sampleVideoPath);
+    assert.equal(signedStream.headers.get('content-range'), `bytes 0-31/${sampleBytes.length}`);
+    assert.deepEqual(Buffer.from(await signedStream.arrayBuffer()), sampleBytes.subarray(0, 32));
+    const suffixResponse = await fetch(`${API}${streamPath}?grant=${grant}`, { headers: { Range: 'bytes=-31' } });
+    assert.equal(suffixResponse.status, 206);
+    assert.deepEqual(Buffer.from(await suffixResponse.arrayBuffer()), sampleBytes.subarray(-31));
+    const outOfBounds = await fetch(`${API}${streamPath}?grant=${grant}`, { headers: { Range: `bytes=${sampleBytes.length}-` } });
+    assert.equal(outOfBounds.status, 416);
+    assert.equal(outOfBounds.headers.get('content-range'), `bytes */${sampleBytes.length}`);
     const wrongScope = await req('GET', `${streamPath.replace('stream', 'thumbnail')}?grant=${grant}`);
     assert.equal(wrongScope.status, 401);
     const querySession = await req('GET', `${streamPath}?token=${encodeURIComponent(tokenA)}`);

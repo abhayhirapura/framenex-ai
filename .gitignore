@@ -24,6 +24,8 @@ npm-debug.log*
 
 # Local media storage, proxies, renders, databases & test artifacts
 /storage/
+/test-results/
+/playwright-report/
 uploads/
 exports/
 proxies/

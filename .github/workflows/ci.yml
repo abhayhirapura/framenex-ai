@@ -1,6 +1,7 @@
 name: FrameNex AI CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -9,16 +10,85 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 127.0.0.1:27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok || quit(1)'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
       - name: Install dependencies
         run: npm ci
       - name: Build monorepo
         run: npm run build
       - name: Run unit & media engine tests
         run: npm test
+      - name: Install Chromium for browser acceptance
+        run: npx --no-install playwright install --with-deps chromium
+      - name: Build local Whisper for spoken acceptance fixtures
+        run: |
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp.git "$RUNNER_TEMP/whisper"
+          cmake -S "$RUNNER_TEMP/whisper" -B "$RUNNER_TEMP/whisper-build" -DWHISPER_BUILD_TESTS=OFF -DGGML_NATIVE=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/whisper-build" --target whisper-cli --parallel 2
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/ggml-base.bin" 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin'
+          echo "465707469ff3a37a2b9b8d8f89f2f99de7299dac  $RUNNER_TEMP/ggml-base.bin" | sha1sum -c -
+      - name: Run live API and worker acceptance
+        env:
+          NODE_ENV: production
+          HOST: 127.0.0.1
+          API_URL: http://127.0.0.1:4000
+          MONGODB_URI: mongodb://127.0.0.1:27017/framenex_ci
+          REDIS_URL: redis://127.0.0.1:6379
+          STORAGE_DRIVER: local
+          AI_TTS_PROVIDER: espeak_ng
+          AI_STT_PROVIDER: local_whisper
+          WHISPER_CPU_ONLY: 'true'
+          FRAMENEX_VERIFY_GRANT_EXPIRY: '1'
+          MEDIA_GRANT_TTL_SECONDS: '30'
+          FRAMENEX_VERIFY_LARGE_MULTIPART: '1'
+        run: |
+          export JWT_SECRET="$(openssl rand -base64 48)"
+          export LOCAL_STORAGE_PATH="$(mktemp -d)"
+          export WHISPER_BIN_PATH="$RUNNER_TEMP/whisper-build/bin/whisper-cli"
+          export WHISPER_MODEL_PATH="$RUNNER_TEMP/ggml-base.bin"
+          node apps/api/dist/index.js > "$RUNNER_TEMP/framenex-api.log" 2>&1 &
+          api=$!
+          node apps/worker/dist/index.js > "$RUNNER_TEMP/framenex-worker.log" 2>&1 &
+          worker=$!
+          (cd apps/web && exec node ../../node_modules/next/dist/bin/next start --hostname 127.0.0.1) > "$RUNNER_TEMP/framenex-web.log" 2>&1 &
+          web=$!
+          trap 'kill "$api" "$worker" "$web" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            if curl -fsS "$API_URL/readyz" > /dev/null && curl -fsS http://127.0.0.1:3000/auth > /dev/null; then break; fi
+            kill -0 "$api" "$worker" "$web"
+            sleep 1
+          done
+          curl -fsS "$API_URL/readyz" > /dev/null
+          node tests/acceptance.mjs
+          npx --no-install playwright test tests/browser --workers=1
+      - name: Upload service logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: framenex-acceptance-service-logs
+          path: |
+            ${{ runner.temp }}/framenex-api.log
+            ${{ runner.temp }}/framenex-worker.log
+            ${{ runner.temp }}/framenex-web.log
+          if-no-files-found: ignore

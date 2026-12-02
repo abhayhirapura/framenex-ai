@@ -1,0 +1,33 @@
+import { randomUUID } from 'node:crypto';
+import { expect, test } from '@playwright/test';
+
+test('register, create a project, and persist a timeline edit', async ({ page }) => {
+  const base = process.env.WEB_URL ?? 'http://localhost:3000';
+  await page.goto(base + '/auth?mode=register');
+  await page.getByLabel('Full name').fill('Browser Acceptance');
+  await page.getByLabel('Email address', { exact: true }).fill(`browser-${randomUUID()}@example.test`);
+  await page.locator('#password').fill('BrowserAcceptance39!');
+  await page.locator('form').getByRole('button', { name: 'Create Account', exact: true }).click();
+  await expect(page).toHaveURL(/\/onboarding$/, { timeout: 15_000 });
+  await page.getByText(/Skip onboarding/).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const section = page.getByRole('combobox', { name: 'Dashboard section' });
+  await section.selectOption('trash');
+  await expect(section).toHaveValue('trash');
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await section.selectOption('projects');
+  if (desktopViewport) await page.setViewportSize(desktopViewport);
+  await page.getByRole('button', { name: 'New Project', exact: true }).click();
+  const project = page.getByRole('dialog', { name: 'Create New Project' });
+  await project.getByLabel('Project Title').fill('Browser edit acceptance');
+  await project.getByRole('button', { name: 'Open in Editor' }).click();
+  await expect(page).toHaveURL(/\/editor\/[a-f0-9]{24}$/);
+  const saved = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().endsWith('/timeline/ops'));
+  await page.getByRole('button', { name: 'Add Text Overlay', exact: true }).click();
+  expect((await saved).ok()).toBe(true);
+  await page.reload();
+  await expect(page.getByText('Your Title Here', { exact: true }).first()).toBeVisible();
+});
