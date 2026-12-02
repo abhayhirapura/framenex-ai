@@ -39,3 +39,31 @@ Independent evidence from the December 2026 audit and first hardening pass. See 
 
 | **AI Autopilot** | Gemini and loopback model transport, queued project edit | PARTIALLY_IMPLEMENTED | Mocked transport tests passed. Live provider, BullMQ, previews and action rollback pending. |
 | **Media Analysis** | Search saved Whisper transcript text and nearby scene cuts | PARTIALLY_IMPLEMENTED | Unicode term matching tested. Live authorization, semantic search and visual indexing pending. |
+| **Editor** | Transcript search and source excerpt insertion | PARTIALLY_IMPLEMENTED | Editor and API compile. Live analysis and browser insertion pending. |
+| **Shorts Studio** | Speech and scene-based highlight ranking | PARTIALLY_IMPLEMENTED | Source bounds and selection passed unit tests. Live export and multi-asset ranking pending. |
+| **Media Analysis** | Local embedding footage search and sampled frame measurements | PARTIALLY_IMPLEMENTED | Mocked embedding transport and real FFmpeg measurements passed. Live inference and semantic visual labels pending. |
+| **Shorts Studio** | Multi-source ranking with optional topic and overlap removal | PARTIALLY_IMPLEMENTED | Ranking and source-bound checks passed. Live API and export pending. |
+| **Media Analysis** | Repeated-take and filler review | PARTIALLY_IMPLEMENTED | Transcript-informed candidate detection tested. Applying edits and live provider word timing pending. |
+| **Editor** | Revision-checked plan preview and last-action undo | PARTIALLY_IMPLEMENTED | Builds passed. Queue/UI and live save/undo verification pending. |
+| **Media Analysis** | Local visual scene and object labels | PARTIALLY_IMPLEMENTED | Real frame extraction and mocked transport passed. Live inference pending. |
+| **Studio** | Pexels stock and storyboard provenance | PARTIALLY_IMPLEMENTED | Mocked stock selection and cleanup tests passed. Live licensed import/export pending. |
+| **Editor** | Desktop lane drag, visual transforms and position keyframes | PARTIALLY_IMPLEMENTED | Real FFmpeg transforms and animation passed. Browser and touch verification pending. |
+| **Media Engine** | Overlapping visual crossfades and text animation | PARTIALLY_IMPLEMENTED | Alpha crossfade passed pixel checks. Caption/browser parity and remaining transitions pending. |
+| **Editor** | Opacity animation, stepped speed ramps, manual angle cuts | PARTIALLY_IMPLEMENTED | Local timeline and render regression tests passed. Full multicam and live editor verification pending. |
+| **Media Engine** | Chroma key, slide, wipe, and manual-region tracking | PARTIALLY_IMPLEMENTED | Real FFmpeg regressions passed. General segmentation, effect attachment and live parity pending. |
+| **Audio** | Clip fades, export pan, and full supported tempo range | PARTIALLY_IMPLEMENTED | Quarter-speed/pan render passed. Live mixer parity pending. |
+| **Studio** | Thumbnail composition and frame suggestions | PARTIALLY_IMPLEMENTED | Real PNG/JPEG output tested. Live job and advanced composition verification pending. |
+| **AI Director** | Exact clip timestamp-range cuts | PARTIALLY_IMPLEMENTED | Deterministic and tool execution tested. Multi-track ripple pending. |
+
+## Studios, workflows, review, and comparison checkpoint
+
+- Screen Recording Studio captures a browser-selected display with supported system audio and optional microphone, then previews and imports the recording. Browser permission, device capture, and upload remain unverified live.
+- Dubbing queues a timed script onto a separate muted audio track, guarded by ownership and timeline revision. Hosted speech requires explicit consent. Speech outputs must have a playable audio stream and positive duration. Offline macOS probes produced zero-duration output for English and Hindi in this environment. Successful local synthesis and hosted integration remain open.
+- The browser workflow builder validates dependencies and reuses timeline plan preview/apply for silence removal, captions, audio enhancement, and vertical format. Workflows are saved as local drafts. Server persistence, batch execution, and run histories remain open.
+- Timeline version history can compare a saved version with the current edit at the same playhead in the preview monitor. Rotation keyframes work in preview and export. Live browser comparison and rotation parity remain unverified.
+- Owner-scoped review notes support timestamps and resolution. Shared membership, presence, and synchronization remain open.
+- The API exposes bounded readiness and liveness checks and closes HTTP, sockets, queues, Redis, and MongoDB on shutdown. Compose gates service startup on health and binds database ports to loopback. Docker was unavailable in the execution environment.
+
+All seven workspaces built, 46 local tests passed, and the tracked diff passed whitespace validation. The regression suite includes a real FFmpeg rotation render, dubbing timeline assembly and consent validation, and workflow dependency checks. Live acceptance A–H, browser runs, and provider integration remain unverified. Branch upgrade/framenex-v2 is based on b26cae1. Existing and new changes remain in the working tree under the documented Git index restriction.
+
+Continue with scale keyframes, live chroma key and segmentation, audio mixing and ducking, multicam sync, automated dubbing and delivery, studio templates, workflow persistence and scheduling, collaborative access, and the remaining traceability rows.

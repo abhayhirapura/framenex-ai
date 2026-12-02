@@ -15,3 +15,23 @@ Steps:
 ## 2. Docker Compose Deployment
 `infrastructure/docker-compose.yml` defines `mongodb`, `redis`, `api`, `worker`, and `web`.
 Note: In Linux Docker containers, set `VIDEO_ENCODER=libx264` (already configured in `docker-compose.yml`) since Apple `h264_videotoolbox` is macOS-only.
+
+### Private S3 export storage
+
+Set `STORAGE_DRIVER=s3`, `AWS_REGION` and `S3_EXPORT_BUCKET` on both API and render worker. The AWS SDK uses its standard credential chain. Scope credentials to the private export prefix and grant multipart upload, download and cleanup permissions. For an S3-compatible service, set `S3_ENDPOINT` and `S3_FORCE_PATH_STYLE` when required. Production endpoints require HTTPS. Keep the bucket private and configure expiry for incomplete multipart uploads. Existing local exports and source media continue using the shared filesystem. Live bucket integration has not been executed.
+
+Set `S3_SOURCE_BUCKET` on the API and render workers to enable private storage of new validated originals. The backend requires conditional PutObject, SHA-256 checksum support, GetObject with byte ranges, and DeleteObject. Keep the local source copy for ingest and analysis. Multi-host render workers can stage cloud originals directly. Generated and legacy files still require a shared filesystem.
+
+Cloud ingest uses the source bucket for private `proxies/` and `thumbnails/` objects. Include those prefixes in the ingest worker’s upload and cleanup access and the API’s read access. Generated assets and legacy derivatives retain filesystem behavior.
+
+### Legacy source migration
+
+The compiled utility `apps/api/dist/scripts/migrateSourceStorage.js` defaults to a read-only scan. It accepts `--limit=100` and an optional `--after=<lastId>` cursor. With source storage configured, `--apply` conditionally copies verified originals and generated assets, updates their storage metadata, and retains local files. The source-bucket policy must allow the private `generated/` prefix along with `originals/`, `proxies/`, and `thumbnails/`. The migration has not been run against a live database or bucket.
+
+The web image reads `NEXT_PUBLIC_API_URL` as a build argument. Set it to the browser-reachable API URL before building with Compose. Rebuild the web image after changing this URL. The Compose default is `http://localhost:4000` for a browser running on the same host.
+
+### Single-host release configuration
+
+Compose starts the API and worker in production mode and requires a strong, unique `JWT_SECRET` in the root `.env`. Images install dependencies from the committed lockfile. All published ports bind to loopback. Put a TLS reverse proxy in front of the web and API ports for public access, and forward WebSocket upgrades to the API. Set `CORS_ORIGIN` to the public web origin and `NEXT_PUBLIC_API_URL` to the public HTTPS API origin before building. Preserve and back up the MongoDB and media volumes.
+
+Container configuration has been statically checked. Container startup, proxy configuration and public HTTPS require a deployment environment.
