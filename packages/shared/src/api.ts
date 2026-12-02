@@ -45,7 +45,8 @@ export const CreateProjectSchema = z.object({
 });
 
 export const ExportRequestSchema = z.object({
-  format: z.enum(['mp4', 'webm', 'mp3', 'wav', 'gif', 'srt', 'vtt', 'json']).default('mp4'),
+  clipId: z.string().min(1).max(200).optional(),
+  format: z.enum(['mp4', 'webm', 'mp3', 'wav', 'gif', 'srt', 'vtt', 'ass', 'otio', 'json']).default('mp4'),
   resolution: z.enum(['480p', '720p', '1080p', '1440p', '4k']).default('1080p'),
   aspectRatio: AspectRatioSchema.optional(),
   fps: z.number().int().min(15).max(60).default(30),

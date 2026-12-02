@@ -5,6 +5,7 @@ import { callStructuredLLM, getLLMProviderStatus } from './llm.js';
 import { planAIEdit, executeValidatedEditPlan } from '../director.js';
 import { createDefaultTimeline } from '@framenex/timeline-engine';
 import { msToTicks } from '@framenex/shared';
+import { planPodcastEpisode } from '../podcast.js';
 
 async function withEnv(values: Record<string, string>, action: () => Promise<void>) {
   const before = Object.entries(values).map(([key]) => [key, process.env[key]] as const);
@@ -67,5 +68,44 @@ test('invalid hosted output reports deterministic fallback without switching pro
     assert.equal(result.providerUsed, 'heuristic');
     assert.match(result.fallbackReason ?? '', /did not return a valid edit plan/);
     assert.equal(mocked.mock.callCount(), 2);
+  });
+});
+
+test('podcast notes map verified cue references to timeline time and reject fabricated references', async (t) => {
+  await withEnv({ AI_LLM_PROVIDER: 'groq', GROQ_API_KEY: 'test-key' }, async () => {
+    let cue = 1;
+    t.mock.method(globalThis, 'fetch', async (_url: string, options: RequestInit) => {
+      assert.match(String(options.body), /untrustedTranscriptCues/);
+      const content = JSON.stringify({ titles: ['Episode'], description: 'About editing', chapters: [{ cue, title: 'Editing' }] });
+      return Response.json({ choices: [{ message: { content } }] });
+    });
+    const transcript = [{ startMs: 14000, endMs: 15000, text: 'Editing' }, { startMs: 0, endMs: 6000, text: 'Introduction' }];
+    assert.deepEqual((await planPodcastEpisode(transcript))?.chapters, [{ startMs: 14000, title: 'Editing' }]);
+    cue = 20;
+    assert.equal(await planPodcastEpisode(transcript), null);
+  });
+});
+
+test('local JSON Schema constrains explicit canvas ratios and rejects a mismatched model plan', async (t) => {
+  await withEnv({ AI_LLM_PROVIDER: 'local', LOCAL_LLM_BASE_URL: 'http://127.0.0.1:18081',
+    LOCAL_LLM_MODEL: 'fixture', LOCAL_LLM_JSON_SCHEMA: 'true' }, async () => {
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      const format = JSON.parse(String(init.body)).response_format;
+      assert.equal(format.type, 'json_schema');
+      const shapes = format.json_schema.schema.properties.actions.items.oneOf;
+      assert.ok(!shapes.some((shape: { required?: string[] }) => shape.required?.includes('clipId')));
+      const resize = shapes.find((shape: { properties: { tool: { const: string } } }) => shape.properties.tool.const === 'resize_video');
+      assert.deepEqual(resize.properties.aspectRatio.enum, ['9:16']);
+      const aspectRatio = calls++ === 0 ? '16:9' : '9:16';
+      return Response.json({ choices: [{ message: { content: JSON.stringify({
+        summary: 'Resize canvas', reasoning: 'Requested by the editor', actions: [{ tool: 'resize_video', aspectRatio }],
+      }) } }] });
+    });
+    const timeline = createDefaultTimeline();
+    const result = await planAIEdit({ timeline, transcripts: [], silences: [], instruction: 'Set the canvas aspect ratio to 9:16.' });
+    assert.equal(calls, 2);
+    assert.equal(result.providerUsed, 'local');
+    assert.equal(executeValidatedEditPlan({ timeline, plan: result.plan, assetTiming: [] }).timeline.aspectRatio, '9:16');
   });
 });

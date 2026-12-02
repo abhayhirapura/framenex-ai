@@ -47,9 +47,16 @@ export async function apiFetch<T = unknown>(
 }
 
 export async function requestMediaUrl(path: string): Promise<string> {
-  const { grant } = await apiFetch<{ grant: string }>('/api/media-grants', {
+  return (await requestMediaGrant(path)).url;
+}
+
+export async function requestMediaGrant(path: string, signal?: AbortSignal): Promise<{ url: string; refreshAfterMs: number }> {
+  const { grant, expiresIn } = await apiFetch<{ grant: string; expiresIn: number }>('/api/media-grants', {
     method: 'POST',
     body: JSON.stringify({ path }),
+    signal,
   });
-  return `${API_BASE}${path}?grant=${encodeURIComponent(grant)}`;
+  const lifetimeMs = Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn * 1000 : 60_000;
+  const refreshAfterMs = Math.max(250, lifetimeMs - Math.min(60_000, lifetimeMs * 0.25));
+  return { url: `${API_BASE}${path}?grant=${encodeURIComponent(grant)}`, refreshAfterMs };
 }

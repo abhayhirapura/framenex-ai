@@ -10,7 +10,7 @@ import { detectMediaCapabilities } from '@framenex/media-engine';
 import { env } from './config/env.js';
 import { connectDatabase, UserModel, isValidObjectId } from './db/models.js';
 import { verifyAuthToken } from './middleware/auth.js';
-import { attachSocketEventBridge, checkRedisHealth } from './queues/queues.js';
+import { attachSocketEventBridge, checkRedisHealth, closeQueueConnections } from './queues/queues.js';
 import { adminRouter } from './routes/admin.routes.js';
 import { aiRouter } from './routes/ai.routes.js';
 import { authRouter } from './routes/auth.routes.js';
@@ -80,6 +80,14 @@ export async function createApiServer() {
     legacyHeaders: false,
   });
 
+  app.get('/livez', (_req, res) => res.json({ status: 'ok' }));
+
+  app.get('/readyz', async (_req, res) => {
+    const mongodb = mongoose.connection.readyState === 1;
+    const redis = await checkRedisHealth();
+    res.status(mongodb && redis ? 200 : 503).json({ ready: mongodb && redis, mongodb, redis });
+  });
+
   app.get('/health', async (_req, res) => {
     const [redisOk, caps] = await Promise.all([checkRedisHealth(), detectMediaCapabilities()]);
     const mongoOk = mongoose.connection.readyState === 1;
@@ -124,10 +132,28 @@ export async function createApiServer() {
 // Start directly unless imported for integration tests
 if (process.argv[1]?.endsWith('index.ts') || process.argv[1]?.endsWith('index.js')) {
   createApiServer()
-    .then(({ server }) => {
+    .then(({ server, io }) => {
       server.listen(env.PORT, env.HOST, () => {
         console.log(`FrameNex AI API listening on http://localhost:${env.PORT}`);
       });
+      let closing = false;
+      const shutdown = async () => {
+        if (closing) return;
+        closing = true;
+        const deadline = setTimeout(() => process.exit(1), 10000);
+        deadline.unref();
+        try {
+          await new Promise<void>((resolve) => { io.close(() => resolve()); });
+          await Promise.all([closeQueueConnections(), mongoose.disconnect()]);
+        } catch (error) {
+          console.error('API shutdown failed', error instanceof Error ? error.name : 'Unknown error');
+          process.exitCode = 1;
+        } finally {
+          clearTimeout(deadline);
+        }
+      };
+      process.once('SIGTERM', () => void shutdown());
+      process.once('SIGINT', () => void shutdown());
     })
     .catch((err) => {
       console.error('Failed to start FrameNex AI API', err);

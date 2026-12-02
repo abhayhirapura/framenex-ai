@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+function patchFields<T extends Record<string, z.ZodType>>(shape: T) {
+  type Fields = { [K in keyof T]: z.ZodOptional<T[K] extends z.ZodDefault<infer Inner> ? Inner : T[K]> };
+  return z.object(Object.fromEntries(Object.entries(shape).map(([key, field]) =>
+    [key, z.optional((field instanceof z.ZodDefault ? field.unwrap() : field) as z.ZodType)])) as Fields);
+}
+
 export const TrackTypeSchema = z.enum([
   'video',
   'secondary_video',
@@ -47,8 +53,17 @@ export const ColorGradeSchema = z.object({
   saturation: z.number().min(0).max(3).default(1),
   warmth: z.number().min(-1).max(1).default(0),
   vignette: z.number().min(0).max(1).default(0),
+  redGain: z.number().min(0.5).max(1.5).optional(),
+  greenGain: z.number().min(0.5).max(1.5).optional(),
+  blueGain: z.number().min(0.5).max(1.5).optional(),
 });
 export type ColorGrade = z.infer<typeof ColorGradeSchema>;
+
+export function getColorChannelGains(grade: ColorGrade) {
+  const warmth = grade.warmth ?? 0;
+  return { red: (grade.redGain ?? 1) * (1 + warmth * 0.18),
+    green: grade.greenGain ?? 1, blue: (grade.blueGain ?? 1) * (1 - warmth * 0.18) };
+}
 
 export const TransitionSchema = z.object({
   type: z.enum(['none', 'crossfade', 'fade_black', 'wipe_left', 'slide_up']).default('none'),
@@ -67,6 +82,12 @@ export type Keyframe = z.infer<typeof KeyframeSchema>;
 
 export const TextOverlaySchema = z.object({
   text: z.string().max(500),
+  wordTimings: z.array(z.object({
+    from: z.number().int().min(0).max(500),
+    to: z.number().int().min(1).max(500),
+    startTicks: z.number().int().nonnegative(),
+    endTicks: z.number().int().positive(),
+  })).max(100).optional(),
   fontFamily: z.string().max(80).default('Inter'),
   fontSize: z.number().min(12).max(200).default(48),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#FFFFFF'),
@@ -89,6 +110,22 @@ export const CaptionStyleSchema = z.object({
   uppercase: z.boolean().default(false),
 });
 export type CaptionStyle = z.infer<typeof CaptionStyleSchema>;
+export const CaptionStylePatchSchema = patchFields(CaptionStyleSchema.shape);
+
+export const ChromaKeySchema = z.object({
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  similarity: z.number().min(0.01).max(0.8),
+  blend: z.number().min(0).max(0.5),
+});
+
+export const EllipseMaskSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  radiusX: z.number().min(0.05).max(1),
+  radiusY: z.number().min(0.05).max(1),
+  feather: z.number().min(0).max(0.8),
+});
+export type EllipseMask = z.infer<typeof EllipseMaskSchema>;
 
 export const TimelineClipSchema = z.object({
   id: z.string().min(1),
@@ -102,9 +139,11 @@ export const TimelineClipSchema = z.object({
   sourceDurationTicks: z.number().int().positive().optional(),
   speed: z.number().min(0.25).max(4).default(1),
   reversed: z.boolean().default(false),
-  transform: TransformPropsSchema.default({}),
-  audio: AudioPropsSchema.default({}),
-  colorGrade: ColorGradeSchema.default({}),
+  transform: TransformPropsSchema.prefault({}),
+  audio: AudioPropsSchema.prefault({}),
+  colorGrade: ColorGradeSchema.prefault({}),
+  chromaKey: ChromaKeySchema.optional(),
+  ellipseMask: EllipseMaskSchema.optional(),
   transitionIn: TransitionSchema.default({ type: 'none', durationTicks: 0 }),
   transitionOut: TransitionSchema.default({ type: 'none', durationTicks: 0 }),
   textOverlay: TextOverlaySchema.optional(),
@@ -142,10 +181,11 @@ export const TimelineDocumentSchema = z.object({
   width: z.number().int().min(240).max(3840).default(1920),
   height: z.number().int().min(240).max(3840).default(1080),
   aspectRatio: AspectRatioSchema.default('16:9'),
-  captionStyle: CaptionStyleSchema.default({}),
+  captionStyle: CaptionStyleSchema.prefault({}),
   tracks: z.array(TimelineTrackSchema),
   clips: z.array(TimelineClipSchema),
   markers: z.array(TimelineMarkerSchema).default([]),
+  duckMusic: z.boolean().optional(),
 });
 export type TimelineDocument = z.infer<typeof TimelineDocumentSchema>;
 
@@ -203,12 +243,67 @@ export const TimelineOperationSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('UPDATE_CLIP_AUDIO'),
     clipId: z.string().min(1),
-    audio: AudioPropsSchema.partial(),
+    audio: patchFields(AudioPropsSchema.shape),
   }),
   z.object({
     type: z.literal('UPDATE_CLIP_TRANSFORM'),
     clipId: z.string().min(1),
-    transform: TransformPropsSchema.partial(),
+    transform: patchFields(TransformPropsSchema.shape),
+  }),
+  z.object({
+    type: z.literal('UPSERT_POSITION_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframe: KeyframeSchema.extend({ property: z.enum(['x', 'y']), value: z.number().min(-4000).max(4000) }),
+  }),
+  z.object({
+    type: z.literal('UPSERT_SCALE_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframe: KeyframeSchema.extend({ property: z.literal('scale'), value: TransformPropsSchema.shape.scale }),
+  }),
+  z.object({
+    type: z.literal('UPSERT_ROTATION_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframe: KeyframeSchema.extend({ property: z.literal('rotation'), value: z.number().min(-360).max(360) }),
+  }),
+  z.object({
+    type: z.literal('UPSERT_OPACITY_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframe: KeyframeSchema.extend({ property: z.literal('opacity'), value: z.number().min(0).max(1) }),
+  }),
+  z.object({
+    type: z.literal('UPSERT_VOLUME_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframe: KeyframeSchema.extend({ property: z.literal('volume'), value: z.number().min(0).max(2) }),
+  }),
+  z.object({
+    type: z.literal('REMOVE_VOLUME_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframeId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('REMOVE_VISUAL_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframeId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('REMOVE_POSITION_KEYFRAME'),
+    clipId: z.string().min(1),
+    keyframeId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal('APPLY_STEPPED_SPEED_RAMP'),
+    clipId: z.string().min(1),
+    startSpeed: z.number().min(0.25).max(4),
+    endSpeed: z.number().min(0.25).max(4),
+    steps: z.number().int().min(2).max(8),
+    segmentIdPrefix: z.string().min(1).max(120),
+  }),
+  z.object({
+    type: z.literal('SWITCH_CAMERA_ANGLE'),
+    clipId: z.string().min(1),
+    angleClipId: z.string().min(1),
+    switchTick: z.number().int().nonnegative(),
+    newClipId: z.string().min(1),
   }),
   z.object({
     type: z.literal('UPDATE_CLIP_SPEED'),
@@ -218,7 +313,27 @@ export const TimelineOperationSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('UPDATE_CLIP_COLOR'),
     clipId: z.string().min(1),
-    colorGrade: ColorGradeSchema.partial(),
+    colorGrade: patchFields(ColorGradeSchema.shape),
+  }),
+  z.object({
+    type: z.literal('ATTACH_MOTION_PATH'),
+    clipId: z.string().min(1),
+    sourceClipId: z.string().min(1),
+    sourceWidth: z.number().int().min(1).max(32768),
+    sourceHeight: z.number().int().min(1).max(32768),
+    points: z.array(z.object({
+      timestampMs: z.number().min(0).max(86_400_000), x: z.number().min(0).max(1), y: z.number().min(0).max(1),
+    })).min(2).max(40),
+  }),
+  z.object({
+    type: z.literal('SET_ELLIPSE_MASK'),
+    clipId: z.string().min(1),
+    settings: EllipseMaskSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('SET_CHROMA_KEY'),
+    clipId: z.string().min(1),
+    settings: ChromaKeySchema.nullable(),
   }),
   z.object({
     type: z.literal('ADD_TRANSITION'),
@@ -228,12 +343,12 @@ export const TimelineOperationSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('UPDATE_CAPTION_STYLE'),
-    captionStyle: CaptionStyleSchema.partial(),
+    captionStyle: CaptionStylePatchSchema,
   }),
   z.object({
     type: z.literal('UPDATE_CLIP_TEXT'),
     clipId: z.string().min(1),
-    textOverlay: TextOverlaySchema.partial(),
+    textOverlay: patchFields(TextOverlaySchema.shape),
   }),
   z.object({
     type: z.literal('ADD_MARKER'),
@@ -245,6 +360,7 @@ export const TimelineOperationSchema = z.discriminatedUnion('type', [
     width: z.number().int().min(240).max(3840).optional(),
     height: z.number().int().min(240).max(3840).optional(),
     fps: z.number().int().min(15).max(120).optional(),
+    duckMusic: z.boolean().optional(),
   }),
 ]);
 export type TimelineOperation = z.infer<typeof TimelineOperationSchema>;

@@ -18,10 +18,19 @@
     "dev": "npx concurrently -n API,WORKER,WEB -c cyan,yellow,magenta \"npm run dev:api\" \"npm run dev:worker\" \"npm run dev:web\""
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.13.4",
     "concurrently": "^9.1.2",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "^8.5.23"
+    },
+    "engine.io-client": {
+      "ws": "^8.23.0"
+    }
   },
   "engines": {
     "node": ">=20.0.0"

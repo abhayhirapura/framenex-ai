@@ -16,6 +16,10 @@ export const CANCEL_CHANNEL = 'framenex:cancel';
 const redisConnection = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const pubSubSub = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
 const pubSubPub = new Redis(env.REDIS_URL, { maxRetriesPerRequest: null });
+const healthConnection = new Redis(env.REDIS_URL, {
+  enableOfflineQueue: false, connectTimeout: 1500, commandTimeout: 1500, maxRetriesPerRequest: 0,
+});
+healthConnection.on('error', () => { /* Report via readiness status. */ });
 
 export const mediaIngestQueue = new Queue(QUEUE_NAMES.MEDIA_INGEST, { connection: redisConnection });
 export const mediaAnalyzeQueue = new Queue(QUEUE_NAMES.MEDIA_ANALYZE, { connection: redisConnection });
@@ -29,9 +33,11 @@ export function attachSocketEventBridge(io: SocketIOServer): void {
 
   pubSubSub.on('message', (_channel: string, message: string) => {
     try {
-      const event = JSON.parse(message) as { userId?: string; type: string; payload: unknown };
+      const event = JSON.parse(message) as { userId?: string; userIds?: string[]; type: string; payload: unknown };
       if (event.userId) {
         io.to(`user:${event.userId}`).emit(event.type, event.payload);
+      } else if ((event.type === 'review:changed' || event.type === 'timeline:changed') && Array.isArray(event.userIds)) {
+        io.to(event.userIds.map((id) => `user:${id}`)).emit(event.type, event.payload);
       }
     } catch {
       // ignore malformed event
@@ -39,17 +45,36 @@ export function attachSocketEventBridge(io: SocketIOServer): void {
   });
 }
 
-export async function publishJobCancel(jobId: string): Promise<void> {
-  await pubSubPub.publish(CANCEL_CHANNEL, JSON.stringify({ jobId }));
+export async function publishTimelineChange(projectId: string, userId: string | string[], revision: number): Promise<void> {
+  await healthConnection.publish(EVENTS_CHANNEL, JSON.stringify({
+    ...(Array.isArray(userId) ? { userIds: userId } : { userId }),
+    type: 'timeline:changed', payload: { projectId, revision },
+  }));
+}
+
+export async function publishReviewChange(projectId: string, userIds: string[]): Promise<void> {
+  await healthConnection.publish(EVENTS_CHANNEL, JSON.stringify({
+    userIds, type: 'review:changed', payload: { projectId },
+  }));
+}
+
+export async function publishJobCancel(jobId: string, queueJobId?: string): Promise<void> {
+  await pubSubPub.publish(CANCEL_CHANNEL, JSON.stringify({ jobId, queueJobId }));
 }
 
 export async function checkRedisHealth(): Promise<boolean> {
   try {
-    const pong = await redisConnection.ping();
+    if (healthConnection.status !== 'ready') return false;
+    const pong = await healthConnection.ping();
     return pong === 'PONG';
   } catch {
     return false;
   }
+}
+
+export async function closeQueueConnections(): Promise<void> {
+  await Promise.allSettled([mediaIngestQueue, mediaAnalyzeQueue, aiTasksQueue, renderExportQueue].map((queue) => queue.close()));
+  for (const connection of [redisConnection, pubSubPub, pubSubSub, healthConnection]) connection.disconnect();
 }
 
 export async function getAllQueueStats() {

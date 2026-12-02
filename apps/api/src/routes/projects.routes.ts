@@ -1,11 +1,13 @@
-import { Router, Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { Router, type RequestHandler, Response } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { CreateProjectSchema, TimelineOperationSchema } from '@framenex/shared';
+import { compileEditWorkflow, CreateProjectSchema, EditWorkflowSchema, TimelineDocumentSchema, TimelineOperationSchema } from '@framenex/shared';
 import {
   applyOperations,
   TimelineValidationError,
   createDefaultTimeline,
+  getTimelineDurationTicks,
   exportCaptionsToSRT,
   exportCaptionsToVTT,
 } from '@framenex/timeline-engine';
@@ -16,10 +18,16 @@ import {
   MediaAssetModel,
   isValidObjectId,
   ProjectModel,
+  ProjectReviewModel,
+  RenderOutputModel,
   TimelineVersionModel,
+  UserModel,
   WorkspaceModel,
 } from '../db/models.js';
 import { AuthedRequest, requireAuth, requireOwnedProject } from '../middleware/auth.js';
+import { requireProjectEditor } from '../middleware/projectEditor.js';
+
+import { publishReviewChange, publishTimelineChange } from '../queues/queues.js';
 
 export const projectsRouter = Router();
 projectsRouter.use(requireAuth);
@@ -43,7 +51,7 @@ projectsRouter.get('/', async (req: AuthedRequest, res: Response) => {
 });
 
 projectsRouter.post('/', async (req: AuthedRequest, res: Response) => {
-  const parsed = CreateProjectSchema.safeParse(req.body);
+  const parsed = CreateProjectSchema.extend({ timeline: TimelineDocumentSchema.optional() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid project payload', details: parsed.error.flatten() });
     return;
@@ -59,7 +67,25 @@ projectsRouter.post('/', async (req: AuthedRequest, res: Response) => {
     });
   }
 
-  const timeline = createDefaultTimeline({
+  const imported = parsed.data.timeline;
+  if (imported) {
+    const tracks = new Set(imported.tracks.map((track) => track.id));
+    const clips = new Set(imported.clips.map((clip) => clip.id));
+    const assets = [...new Set(imported.clips.flatMap((clip) => clip.mediaAssetId ? [clip.mediaAssetId] : []))];
+    if (tracks.size !== imported.tracks.length || clips.size !== imported.clips.length ||
+        imported.clips.some((clip) => !tracks.has(clip.trackId) ||
+          (['image', 'audio', 'video'].includes(clip.kind) && !clip.mediaAssetId))) {
+      res.status(400).json({ error: 'Imported timeline contains duplicate IDs or unavailable tracks or sources' });
+      return;
+    }
+    if (assets.some((id) => !isValidObjectId(id)) || await MediaAssetModel.countDocuments({
+      _id: { $in: assets }, workspaceId: workspace._id, ownerId: req.user!.id,
+    }) !== assets.length) {
+      res.status(403).json({ error: 'Import requires source assets already owned in this workspace' });
+      return;
+    }
+  }
+  const timeline = imported ? { ...imported, name: parsed.data.title, id: randomUUID() } : createDefaultTimeline({
     name: parsed.data.title,
     aspectRatio: parsed.data.aspectRatio,
     fps: parsed.data.fps,
@@ -86,7 +112,7 @@ projectsRouter.post('/', async (req: AuthedRequest, res: Response) => {
     versionNumber: 1,
     label: 'Initial Sequence',
     source: 'initial',
-    operationSummary: 'Project created',
+    operationSummary: imported ? 'Timeline imported from FrameNex JSON' : 'Project created',
     timelineSnapshot: timeline,
   });
 
@@ -186,6 +212,7 @@ projectsRouter.post('/:id/restore', requireOwnedProject, async (req: AuthedReque
 projectsRouter.delete('/:id', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
   const projectId = req.project!._id;
   await TimelineVersionModel.deleteMany({ projectId });
+  await ProjectReviewModel.deleteMany({ projectId });
   await ProjectModel.findByIdAndDelete(projectId);
   await AuditLogModel.create({
     userId: req.user!.id,
@@ -196,7 +223,52 @@ projectsRouter.delete('/:id', requireOwnedProject, async (req: AuthedRequest, re
   res.json({ deleted: true });
 });
 
-projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+function editorRoute(handler: (req: AuthedRequest, res: Response) => Promise<void>): RequestHandler {
+  return (req, res, next) => { void handler(req, res).catch(next); };
+}
+
+projectsRouter.get('/:id/collaborative-editor', requireProjectEditor, editorRoute(async (req, res) => {
+  const project = req.project!;
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ project: { _id: project._id, title: project.title, timeline: project.timeline, __v: project.__v ?? 0 } });
+}));
+
+projectsRouter.get('/:id/collaborative-editor/access', requireOwnedProject, editorRoute(async (req, res) => {
+  if (String(req.project!.ownerId) !== req.user!.id) { res.status(403).end(); return; }
+  const editors = await UserModel.find({ _id: { $in: req.project!.editorIds } }).select('name email').lean();
+  res.json({ editors });
+}));
+
+projectsRouter.post('/:id/collaborative-editor/access', requireOwnedProject, editorRoute(async (req, res) => {
+  const project = req.project!;
+  if (String(project.ownerId) !== req.user!.id) { res.status(403).end(); return; }
+  const email = z.string().trim().email().max(254).safeParse(req.body?.email);
+  if (!email.success) { res.status(400).json({ error: 'Enter an existing editor account email' }); return; }
+  const editor = await UserModel.findOne({ email: email.data.toLowerCase(), _id: { $ne: req.user!.id } }).select('_id');
+  if (!editor) { res.status(404).json({ error: 'Editor account unavailable' }); return; }
+  const updated = await ProjectModel.findOneAndUpdate({
+    _id: project._id, ownerId: req.user!.id, trashedAt: null, editorIds: { $ne: editor._id }, 'editorIds.19': { $exists: false },
+  }, { $addToSet: { editorIds: editor._id }, $inc: { __v: 1 } }, { new: true }).select('ownerId editorIds __v');
+  if (!updated) { res.status(409).json({ error: 'Editor already has access or the project has reached its editor limit' }); return; }
+  await publishTimelineChange(String(project._id), [String(updated.ownerId), ...updated.editorIds.map(String)], updated.__v).catch(() => undefined);
+  res.status(204).end();
+}));
+
+projectsRouter.delete('/:id/collaborative-editor/access/:editorId', requireOwnedProject, editorRoute(async (req, res) => {
+  const project = req.project!;
+  if (String(project.ownerId) !== req.user!.id) { res.status(403).end(); return; }
+  const editorId = String(req.params.editorId);
+  if (!isValidObjectId(editorId)) { res.status(400).end(); return; }
+  const updated = await ProjectModel.findOneAndUpdate({
+    _id: project._id, ownerId: req.user!.id, editorIds: editorId,
+  }, { $pull: { editorIds: editorId }, $inc: { __v: 1 } }, { new: true }).select('ownerId editorIds __v');
+  if (updated) await publishTimelineChange(String(project._id), [String(updated.ownerId), ...updated.editorIds.map(String), editorId], updated.__v).catch(() => undefined);
+  res.status(204).end();
+}));
+
+const delegatedTimelineOps = new Set(['MOVE_CLIP', 'TRIM_CLIP', 'SPLIT_CLIP', 'UPDATE_CLIP_TRANSFORM', 'UPDATE_CLIP_AUDIO', 'UPDATE_CLIP_COLOR']);
+
+projectsRouter.post('/:id/timeline/ops', requireProjectEditor, async (req: AuthedRequest, res: Response, next) => {
   const schema = z.object({
     operations: z.array(TimelineOperationSchema).min(1).max(100),
     saveVersion: z.boolean().default(false),
@@ -211,6 +283,12 @@ projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: Authed
 
   try {
     const project = req.project!;
+    const delegated = String(project.ownerId) !== req.user!.id && req.user!.role !== 'admin';
+    if (delegated && (parsed.data.expectedRevision === undefined ||
+        parsed.data.operations.some((operation) => !delegatedTimelineOps.has(operation.type)))) {
+      res.status(403).json({ error: 'Shared editors need a current revision and can only change timing, transform, audio, and color' });
+      return;
+    }
     if (parsed.data.expectedRevision !== undefined && parsed.data.expectedRevision !== (project.__v ?? 0)) {
       res.status(409).json({ error: 'Timeline changed. Reload the project before editing.' });
       return;
@@ -238,7 +316,7 @@ projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: Authed
     if (nextVersion !== null) {
       await TimelineVersionModel.create({
         projectId: project._id,
-        ownerId: req.user!.id,
+        ownerId: project.ownerId,
         versionNumber: nextVersion,
         label: parsed.data.label || `Manual Edit v${nextVersion}`,
         source: 'manual',
@@ -247,12 +325,159 @@ projectsRouter.post('/:id/timeline/ops', requireOwnedProject, async (req: Authed
       });
     }
 
-    res.json({ project, timeline: updatedTimeline });
+    await publishTimelineChange(String(project._id), [String(project.ownerId), ...project.editorIds.map(String)], project.__v ?? 0).catch(() => undefined);
+    res.json({ project: delegated ? { _id: project._id, title: project.title, timeline: updatedTimeline, __v: project.__v } : project, timeline: updatedTimeline });
   } catch (err: unknown) {
-    if (err instanceof mongoose.Error.VersionError) throw err;
-    if (!(err instanceof TimelineValidationError)) throw err;
+    if (!(err instanceof TimelineValidationError)) { next(err); return; }
     res.status(400).json({ error: err.message });
   }
+});
+
+async function findReviewProject(req: AuthedRequest) {
+  const id = String(req.params.id);
+  if (!isValidObjectId(id)) return null;
+  return ProjectModel.findOne({
+    _id: id, trashedAt: null, $or: [{ ownerId: req.user!.id }, { reviewerIds: req.user!.id }],
+  }).select('+reviewPlayback');
+}
+
+async function notifyReview(projectId: string, removedId?: string) {
+  const project = await ProjectModel.findById(projectId).select('ownerId reviewerIds');
+  if (!project) return;
+  const attendees = [String(project.ownerId), ...project.reviewerIds.map(String)];
+  if (removedId) attendees.push(removedId);
+  await publishReviewChange(projectId, attendees).catch(() => undefined);
+}
+
+projectsRouter.get('/:id/review/access', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  if (String(req.project!.ownerId) !== req.user!.id) { res.status(403).json({ error: 'Only the owner can manage review access' }); return; }
+  const reviewers = await UserModel.find({ _id: { $in: req.project!.reviewerIds } }).select('name email').lean();
+  res.json({ reviewers });
+});
+
+projectsRouter.post('/:id/review/access', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  const email = z.string().trim().email().max(254).safeParse(req.body?.email);
+  if (!email.success || String(req.project!.ownerId) !== req.user!.id) {
+    res.status(400).json({ error: 'A valid reviewer email is required' });
+    return;
+  }
+  const reviewer = await UserModel.findOne({ email: email.data.toLowerCase() }).select('_id');
+  if (!reviewer || String(reviewer._id) === req.user!.id) {
+    res.status(400).json({ error: 'Choose an existing reviewer account other than your own' });
+    return;
+  }
+  const result = await ProjectModel.updateOne({
+    _id: req.project!._id, ownerId: req.user!.id, trashedAt: null,
+    $or: [{ reviewerIds: reviewer._id }, { 'reviewerIds.19': { $exists: false } }],
+  }, { $addToSet: { reviewerIds: reviewer._id } });
+  if (!result.matchedCount) {
+    res.status(409).json({ error: 'The project already has 20 reviewers or is unavailable' });
+    return;
+  }
+  await notifyReview(String(req.project!._id));
+  res.status(204).end();
+});
+
+projectsRouter.delete('/:id/review/access/:reviewerId', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  if (String(req.project!.ownerId) !== req.user!.id) { res.status(403).json({ error: 'Only the owner can manage review access' }); return; }
+  const reviewer = String(req.params.reviewerId);
+  if (!isValidObjectId(reviewer)) {
+    res.status(400).json({ error: 'Invalid reviewer' });
+    return;
+  }
+  await ProjectModel.updateOne({ _id: req.project!._id, ownerId: req.user!.id }, { $pull: { reviewerIds: reviewer } });
+  await notifyReview(String(req.project!._id), reviewer);
+  res.status(204).end();
+});
+
+projectsRouter.put('/:id/review/playback', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({
+    exportId: z.string().regex(/^[a-f0-9]{24}$/), timeMs: z.number().int().nonnegative(), playing: z.boolean(),
+  }).strict().nullable().safeParse(req.body);
+  const project = req.project!;
+  if (String(project.ownerId) !== req.user!.id) { res.status(403).json({ error: 'Only the owner can control shared playback' }); return; }
+  if (!parsed.success) { res.status(400).json({ error: 'Invalid playback state' }); return; }
+  let playback = null;
+  if (parsed.data) {
+    const output = await RenderOutputModel.findOne({ _id: parsed.data.exportId, projectId: project._id,
+      ownerId: req.user!.id, format: { $in: ['mp4', 'webm'] } }).select('durationMs');
+    if (!output) { res.status(404).json({ error: 'Review video unavailable' }); return; }
+    playback = { ...parsed.data, timeMs: Math.min(parsed.data.timeMs, output.durationMs),
+      durationMs: output.durationMs, updatedAtMs: Date.now() };
+  }
+  await ProjectModel.updateOne({ _id: project._id, ownerId: req.user!.id, trashedAt: null }, { $set: { reviewPlayback: playback } });
+  await notifyReview(String(project._id));
+  res.json({ playback, serverNowMs: Date.now() });
+});
+
+projectsRouter.get('/:id/review', async (req: AuthedRequest, res: Response) => {
+  const project = await findReviewProject(req);
+  if (!project) { res.status(404).json({ error: 'Review unavailable' }); return; }
+  const comments = await ProjectReviewModel.find({ projectId: project._id })
+    .sort({ createdAt: -1 }).limit(100).lean();
+  res.json({ comments, title: project.title, durationTicks: getTimelineDurationTicks(project.timeline),
+    canResolve: String(project.ownerId) === req.user!.id, playback: project.reviewPlayback ?? null, serverNowMs: Date.now() });
+});
+
+projectsRouter.post('/:id/review', async (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({ text: z.string().trim().min(1).max(1000), tick: z.number().int().nonnegative() }).safeParse(req.body);
+  const project = await findReviewProject(req);
+  if (!project) { res.status(404).json({ error: 'Review unavailable' }); return; }
+  if (!parsed.success || parsed.data.tick > getTimelineDurationTicks(project.timeline)) {
+    res.status(400).json({ error: 'Review note requires text and a time inside the timeline' });
+    return;
+  }
+  const comment = await ProjectReviewModel.create({ projectId: project._id, ownerId: req.user!.id, ...parsed.data });
+  await notifyReview(String(project._id));
+  res.status(201).json({ comment });
+});
+
+projectsRouter.patch('/:id/review/:commentId', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  const parsed = z.object({ resolved: z.boolean() }).safeParse(req.body);
+  const commentId = req.params.commentId;
+  if (!parsed.success || typeof commentId !== 'string' || !isValidObjectId(commentId)) {
+    res.status(400).json({ error: 'Invalid review note update' });
+    return;
+  }
+  if (String(req.project!.ownerId) !== req.user!.id) { res.status(403).json({ error: 'Only the owner can resolve notes' }); return; }
+  const comment = await ProjectReviewModel.findOneAndUpdate({
+    _id: commentId, projectId: req.project!._id,
+  }, { $set: parsed.data }, { new: true });
+  if (!comment) {
+    res.status(404).json({ error: 'Review note not found' });
+    return;
+  }
+  await notifyReview(String(req.project!._id));
+  res.json({ comment });
+});
+
+projectsRouter.get('/:id/workflow', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  const project = await ProjectModel.findOne({
+    _id: req.project!._id, ownerId: req.user!.id, trashedAt: null,
+  }).select('+editWorkflow').lean<{ editWorkflow?: unknown } | null>();
+  res.json({ workflow: project?.editWorkflow ?? null });
+});
+
+projectsRouter.put('/:id/workflow', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  const parsed = EditWorkflowSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid editing workflow' });
+    return;
+  }
+  try {
+    if (!compileEditWorkflow(parsed.data).actions.length) throw new Error('Add at least one action');
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid workflow dependencies' });
+    return;
+  }
+  const result = await ProjectModel.updateOne({
+    _id: req.project!._id, ownerId: req.user!.id, trashedAt: null,
+  }, { $set: { editWorkflow: parsed.data } });
+  if (!result.matchedCount) {
+    res.status(404).json({ error: 'Project not found' });
+    return;
+  }
+  res.json({ workflow: parsed.data });
 });
 
 projectsRouter.get('/:id/versions', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
@@ -261,6 +486,43 @@ projectsRouter.get('/:id/versions', requireOwnedProject, async (req: AuthedReque
     .limit(50)
     .lean();
   res.json({ versions });
+});
+
+projectsRouter.post('/:id/versions/:versionNumber/undo-ai-action', requireOwnedProject, async (req: AuthedRequest, res: Response) => {
+  const project = req.project!;
+  const version = Number(req.params.versionNumber);
+  const expectedRevision = z.number().int().nonnegative().safeParse(req.body?.expectedRevision);
+  if (!expectedRevision.success || !Number.isSafeInteger(version) || version < 1) {
+    res.status(400).json({ error: 'Valid version and expectedRevision are required' });
+    return;
+  }
+  if (String(project.ownerId) !== req.user!.id || version !== project.activeVersionNumber ||
+      expectedRevision.data !== (project.__v ?? 0)) {
+    res.status(409).json({ error: 'The project has changed since this AI edit' });
+    return;
+  }
+  const target = await TimelineVersionModel.findOne({
+    projectId: project._id, ownerId: req.user!.id, versionNumber: version,
+    source: 'ai', aiAppliedRevision: expectedRevision.data,
+  }).select('+aiUndoSnapshot');
+  if (!target?.aiUndoSnapshot) {
+    res.status(404).json({ error: 'No last-action checkpoint is available for this version' });
+    return;
+  }
+  project.timeline = structuredClone(target.aiUndoSnapshot);
+  project.activeVersionNumber = version + 1;
+  project.aspectRatio = project.timeline.aspectRatio;
+  project.width = project.timeline.width;
+  project.height = project.timeline.height;
+  project.fps = project.timeline.fps;
+  project.markModified('timeline');
+  await project.save();
+  await TimelineVersionModel.create({
+    projectId: project._id, ownerId: req.user!.id, versionNumber: version + 1,
+    label: 'Undo last AI action', source: 'restore', operationSummary: `Undid ${target.aiUndoTool} from v${version}`,
+    timelineSnapshot: project.timeline,
+  });
+  res.json({ project });
 });
 
 projectsRouter.post('/:id/versions/:versionNumber/restore', requireOwnedProject, async (req: AuthedRequest, res: Response) => {

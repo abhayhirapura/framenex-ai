@@ -23,19 +23,35 @@ import {
   TICKS_PER_SECOND,
   TimelineDocument,
   TimelineOperation,
+  TimelineClipSchema,
   formatTicksToTimecode,
   msToTicks,
 } from '@framenex/shared';
 import {
-  applyOperation,
+  applyOperations,
+  parseCaptionCues,
+  canRebaseClipEdits,
+  findThumbnailSuggestions,
+  type ThumbnailFrameSample,
   getNextAvailableTickOnTrack,
   getTimelineDurationTicks,
 } from '@framenex/timeline-engine';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { PreviewMonitor } from '@/components/editor/PreviewMonitor';
+import { MulticamGrid } from '@/components/editor/MulticamGrid';
+import { BrandStudio } from '@/components/editor/BrandStudio';
+import { AvatarStudio } from '@/components/editor/AvatarStudio';
+import { ReviewAccess } from '@/components/editor/ReviewAccess';
+import { ReviewNotes } from '@/components/editor/ReviewNotes';
+import { WorkflowBuilder } from '@/components/editor/WorkflowBuilder';
+import { PodcastStudio } from '@/components/editor/PodcastStudio';
+import { DubbingStudio } from '@/components/editor/DubbingStudio';
+import { ScreenRecorder } from '@/components/editor/ScreenRecorder';
+import { FootageSearch } from '@/components/editor/FootageSearch';
+import { TranscriptEditor } from '@/components/editor/TranscriptEditor';
 import { RightInspector } from '@/components/editor/RightInspector';
 import { TimelinePanel } from '@/components/editor/TimelinePanel';
-import { API_BASE, apiFetch, getStoredToken } from '@/lib/api';
+import { API_BASE, ApiError, apiFetch, getStoredToken } from '@/lib/api';
 import { useMediaUrl } from '@/lib/useMediaUrls';
 import { uploadProjectMedia } from '@/lib/uploadMedia';
 
@@ -51,6 +67,8 @@ interface MediaAssetItem {
   status: string;
   thumbnailStorageKey?: string | null;
   waveformPeaks?: number[];
+  analysis?: { visualSamples?: ThumbnailFrameSample[] };
+  license?: { source?: string; attribution?: string; sourceUrl?: string };
   metadata: {
     durationMs: number;
     width: number;
@@ -60,14 +78,29 @@ interface MediaAssetItem {
   };
 }
 
+type QueuedEdit = {
+  _id: string; status: 'queued' | 'active' | 'completed' | 'failed' | 'cancelled';
+  progress: number; stage: string; errorMessage?: string;
+  result?: { conversationId?: string; applied?: boolean };
+};
+
 export default function EditorPage() {
   const params = useParams<{ id: string }>();
   const projectId = params.id;
   const router = useRouter();
+  const manualEditPending = useRef(false);
   const versionsDialogRef = useRef<HTMLDialogElement>(null);
 
   const [project, setProject] = useState<any>(null);
+  const currentRevision = useRef<number>(-1);
+  currentRevision.current = project?.__v ?? -1;
   const [timeline, setTimeline] = useState<TimelineDocument | null>(null);
+  const [planPreview, setPlanPreview] = useState<{ timeline: TimelineDocument; revision: number; omitsGeneratedMusic: boolean } | null>(null);
+  const activePreview = planPreview?.revision === (project?.__v ?? 0) ? planPreview : null;
+  const [comparison, setComparison] = useState<{ projectId: string; version: number; timeline: TimelineDocument; mode: 'saved' | 'current' | 'both' } | null>(null);
+  const activeComparison = comparison?.projectId === projectId && !activePreview ? comparison : null;
+  const previewTimeline = activePreview?.timeline ?? (activeComparison?.mode === 'saved' ? activeComparison.timeline : timeline);
+  const comparisonDuration = activeComparison?.mode === 'both' ? getTimelineDurationTicks(activeComparison.timeline) : 0;
   const [historyPast, setHistoryPast] = useState<TimelineDocument[]>([]);
   const [historyFuture, setHistoryFuture] = useState<TimelineDocument[]>([]);
   const [mediaAssets, setMediaAssets] = useState<MediaAssetItem[]>([]);
@@ -76,6 +109,15 @@ export default function EditorPage() {
   const [activeJob, setActiveJob] = useState<any>(null);
 
   const [playheadTicks, setPlayheadTicks] = useState(0);
+  const refreshAfterDub = useCallback(async () => {
+    const [current, history] = await Promise.all([
+      apiFetch<{ project: any }>(`/api/projects/${projectId}`),
+      apiFetch<{ versions: any[] }>(`/api/projects/${projectId}/versions`),
+    ]);
+    setProject(current.project);
+    setTimeline(current.project.timeline);
+    setVersions(history.versions);
+  }, [projectId]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
@@ -87,6 +129,8 @@ export default function EditorPage() {
   const [aiMode, setAiMode] = useState<'suggest' | 'review' | 'autopilot'>('autopilot');
   const [aiMessages, setAiMessages] = useState<any[]>([]);
   const [aiBusy, setAiBusy] = useState(false);
+  const [queuedEdit, setQueuedEdit] = useState<QueuedEdit | null>(null);
+  const queuedEditPending = queuedEdit?.status === 'queued' || queuedEdit?.status === 'active';
   const [shortsBusy, setShortsBusy] = useState(false);
   const [generatedShorts, setGeneratedShorts] = useState<any[]>([]);
   const [toast, setToast] = useState<string | null>(null);
@@ -157,6 +201,18 @@ export default function EditorPage() {
         showToast(`Export ready (${output.format.toUpperCase()})`);
       }
     });
+    socket.on('timeline:changed', async (event: { projectId: string; revision: number }) => {
+      if (event.projectId !== projectId || manualEditPending.current) return;
+      try {
+        const { project: latest } = await apiFetch<{ project: { __v: number; timeline: TimelineDocument } }>(`/api/projects/${projectId}`);
+        if (manualEditPending.current || latest.__v <= currentRevision.current) return;
+        currentRevision.current = latest.__v;
+        setProject(latest);
+        setTimeline(latest.timeline);
+        setHistoryPast([]);
+        setHistoryFuture([]);
+      } catch { /* A later edit will recheck the revision. */ }
+    });
     socket.on('project:updated', (updated: any) => {
       if (updated._id === projectId) {
         setProject(updated);
@@ -190,8 +246,8 @@ export default function EditorPage() {
 
   // Playback animation frame loop
   useEffect(() => {
-    if (!isPlaying || !timeline) return;
-    const maxTicks = Math.max(TICKS_PER_SECOND, getTimelineDurationTicks(timeline));
+    if (!isPlaying || !previewTimeline) return;
+    const maxTicks = Math.max(TICKS_PER_SECOND, getTimelineDurationTicks(previewTimeline), comparisonDuration);
     let lastTime = performance.now();
     let rafId = 0;
 
@@ -210,35 +266,57 @@ export default function EditorPage() {
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, playbackRate, timeline]);
+  }, [isPlaying, playbackRate, previewTimeline, comparisonDuration]);
 
   const handleApplyOp = useCallback(
-    async (op: TimelineOperation, saveVersion = false, label?: string) => {
+    async (op: TimelineOperation | TimelineOperation[], saveVersion = false, label?: string) => {
       if (!timeline) return;
+      if (manualEditPending.current) { showToast('Wait for the current edit to finish saving.'); return; }
+      manualEditPending.current = true;
+      const operations = Array.isArray(op) ? op : [op];
+      let baseline = timeline;
+      let rebased = false;
+      const fetchLatest = () => apiFetch<{ project: { __v: number; timeline: TimelineDocument } }>(`/api/projects/${projectId}`);
+      const submit = (expectedRevision: number) => apiFetch<{ project: { __v: number; timeline: TimelineDocument }; timeline: TimelineDocument }>(
+        `/api/projects/${projectId}/timeline/ops`, {
+          method: 'POST',
+          body: JSON.stringify({ operations, saveVersion, label, expectedRevision }),
+        });
       try {
-        const updated = applyOperation(timeline, op);
-        setHistoryPast((p) => [...p.slice(-30), timeline]);
-        setHistoryFuture([]);
-        setTimeline(updated);
-
-        const res = await apiFetch<{ project: any; timeline: TimelineDocument }>(
-          `/api/projects/${projectId}/timeline/ops`,
-          {
-            method: 'POST',
-            body: JSON.stringify({ operations: [op], saveVersion, label, expectedRevision: project?.__v ?? 0 }),
+        applyOperations(timeline, operations);
+        let result;
+        try {
+          result = await submit(project?.__v ?? 0);
+        } catch (cause) {
+          if (!(cause instanceof ApiError) || cause.status !== 409) throw cause;
+          const { project: latest } = await fetchLatest();
+          if (!canRebaseClipEdits(timeline, latest.timeline, operations)) {
+            throw new Error('This edit overlaps a newer change. The latest timeline was loaded.');
           }
-        );
-        setProject(res.project);
-        setTimeline(res.timeline);
+          baseline = latest.timeline;
+          result = await submit(latest.__v);
+          rebased = true;
+        }
+        setHistoryPast((history) => rebased ? [baseline] : [...history.slice(-30), baseline]);
+        setHistoryFuture([]);
+        setProject(result.project);
+        setTimeline(result.timeline);
+        if (rebased) showToast('Edit applied to the latest timeline.');
         if (saveVersion) {
           const verRes = await apiFetch<{ versions: any[] }>(`/api/projects/${projectId}/versions`);
           setVersions(verRes.versions);
         }
-      } catch (err: unknown) {
-        showToast(err instanceof Error ? err.message : 'Operation rejected');
-        const latest = await apiFetch<{ project: any }>(`/api/projects/${projectId}`).catch(() => null);
-        setTimeline(latest?.project.timeline ?? timeline);
-        if (latest) setProject(latest.project);
+      } catch (cause) {
+        showToast(cause instanceof Error ? cause.message : 'Operation rejected');
+        const latest = await fetchLatest().catch(() => null);
+        if (latest) {
+          setProject(latest.project);
+          setTimeline(latest.project.timeline);
+          setHistoryPast([]);
+          setHistoryFuture([]);
+        }
+      } finally {
+        manualEditPending.current = false;
       }
     },
     [projectId, project?.__v, timeline, showToast]
@@ -329,12 +407,18 @@ export default function EditorPage() {
     }
   }
 
-  function addAssetToTimeline(asset: MediaAssetItem) {
+  function addAssetToTimeline(asset: Pick<MediaAssetItem, '_id' | 'originalFilename' | 'kind'>, source?: { startMs: number; endMs: number; durationMs: number }, asBroll = false) {
     if (!timeline) return;
-    const trackId = asset.kind === 'audio' ? 'track-audio-1' : asset.kind === 'image' ? 'track-broll' : 'track-video-1';
-    const startTick = getNextAvailableTickOnTrack(timeline, trackId);
-    const durMs = asset.metadata?.durationMs > 0 ? asset.metadata.durationMs : 5000;
-    const durTicks = msToTicks(durMs);
+    const trackId = asset.kind === 'audio' ? 'track-audio-1' : asBroll || asset.kind === 'image' ? 'track-broll' : 'track-video-1';
+    const startTick = asBroll ? playheadTicks : getNextAvailableTickOnTrack(timeline, trackId);
+    const sourceDurationMs = source?.durationMs ?? mediaMap.get(asset._id)?.metadata.durationMs ?? 0;
+    const sourceStartTicks = msToTicks(source?.startMs ?? 0);
+    const sourceEndTicks = msToTicks(source ? Math.min(source.endMs, sourceDurationMs) : sourceDurationMs || 5000);
+    const durTicks = sourceEndTicks - sourceStartTicks;
+    if (durTicks <= 0) {
+      showToast('This source range is unavailable');
+      return;
+    }
 
     const clipId = `clip-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     handleApplyOp(
@@ -348,12 +432,12 @@ export default function EditorPage() {
           label: asset.originalFilename,
           timelineStartTicks: startTick,
           durationTicks: durTicks,
-          sourceStartTicks: 0,
-          sourceDurationTicks: durTicks,
+          sourceStartTicks,
+          sourceDurationTicks: msToTicks(sourceDurationMs || 5000),
           speed: 1,
           reversed: false,
           transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0 },
-          audio: { volume: 1, muted: false, fadeInTicks: 0, fadeOutTicks: 0, normalizeLoudness: false, denoise: false, pan: 0 },
+          audio: { volume: 1, muted: asBroll, fadeInTicks: 0, fadeOutTicks: 0, normalizeLoudness: false, denoise: false, pan: 0 },
           colorGrade: { preset: 'none', brightness: 0, contrast: 1, saturation: 1, warmth: 0, vignette: 0 },
           transitionIn: { type: 'none', durationTicks: 0 },
           transitionOut: { type: 'none', durationTicks: 0 },
@@ -367,9 +451,60 @@ export default function EditorPage() {
     setSelectedClipId(clipId);
   }
 
-  async function handleSendAiInstruction(instruction: string) {
-    setAiBusy(true);
+  useEffect(() => {
+    if (!queuedEdit || !queuedEditPending) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = setTimeout(async () => {
+      try {
+        const { job } = await apiFetch<{ job: QueuedEdit }>(`/api/jobs/${queuedEdit._id}`, { signal });
+        if (signal.aborted) return;
+        if (job.status === 'completed') {
+          const [history, latest, versions] = await Promise.all([
+            apiFetch<{ conversations: { _id: string; messages: any[] }[] }>(`/api/ai/projects/${projectId}/conversations`, { signal }),
+            apiFetch<{ project: any }>(`/api/projects/${projectId}`, { signal }),
+            apiFetch<{ versions: any[] }>(`/api/projects/${projectId}/versions`, { signal }),
+          ]);
+          if (signal.aborted) return;
+          const conversation = history.conversations.find((item) => item._id === job.result?.conversationId);
+          if (conversation) setAiMessages(conversation.messages);
+          if (job.result?.applied) {
+            setProject(latest.project);
+            setTimeline(latest.project.timeline);
+            setVersions(versions.versions);
+          }
+        }
+        setQueuedEdit(job);
+      } catch (error) {
+        if (!signal.aborted) {
+          setQueuedEdit({ ...queuedEdit, stage: 'Waiting to reconnect to the edit job' });
+        }
+      }
+    }, 1500);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [queuedEdit, queuedEditPending, projectId]);
+
+  async function handleCancelQueuedEdit() {
+    if (!queuedEdit) return;
     try {
+      const { job } = await apiFetch<{ job: QueuedEdit }>(`/api/jobs/${queuedEdit._id}/cancel`, { method: 'POST' });
+      setQueuedEdit(job);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to cancel AI edit');
+    }
+  }
+
+  async function handleSendAiInstruction(instruction: string, background: boolean) {
+    setAiBusy(true);
+    setQueuedEdit(null);
+    try {
+      if (background) {
+        const { job } = await apiFetch<{ job: QueuedEdit }>(`/api/ai/projects/${projectId}/edit`, {
+          method: 'POST', body: JSON.stringify({ instruction, mode: aiMode, background: true, expectedRevision: project?.__v ?? 0 }),
+        });
+        setQueuedEdit(job);
+        return;
+      }
       const res = await apiFetch<{
         conversation: { messages: any[] };
         project: any;
@@ -394,6 +529,22 @@ export default function EditorPage() {
     }
   }
 
+  async function handlePreviewReviewedPlan(plan: unknown, plannedRevision?: number) {
+    setAiBusy(true);
+    try {
+      const preview = await apiFetch<NonNullable<typeof planPreview>>(`/api/ai/projects/${projectId}/preview-plan`, {
+        method: 'POST', body: JSON.stringify({ plan, expectedRevision: plannedRevision ?? project?.__v ?? 0 }),
+      });
+      setIsPlaying(false);
+      setPlayheadTicks(0);
+      setPlanPreview(preview);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Plan preview failed');
+    } finally {
+      setAiBusy(false);
+    }
+  }
+
   async function handleApplyReviewedPlan(plan: any, plannedRevision?: number, messageId?: string) {
     setAiBusy(true);
     try {
@@ -407,11 +558,27 @@ export default function EditorPage() {
       const verRes = await apiFetch<{ versions: any[] }>(`/api/projects/${projectId}/versions`);
       setVersions(verRes.versions);
       setAiMessages((messages) => messages.map((message) => message.id === messageId ? { ...message, applied: true } : message));
+      setPlanPreview(null);
       showToast('Reviewed AI plan applied');
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Failed to apply plan');
     } finally {
       setAiBusy(false);
+    }
+  }
+
+  async function handleUndoAiAction(versionNumber: number) {
+    try {
+      const result = await apiFetch<{ project: typeof project }>(`/api/projects/${projectId}/versions/${versionNumber}/undo-ai-action`, {
+        method: 'POST', body: JSON.stringify({ expectedRevision: project?.__v ?? 0 }),
+      });
+      setProject(result.project);
+      setTimeline(result.project.timeline);
+      setPlanPreview(null);
+      setVersions((await apiFetch<{ versions: any[] }>(`/api/projects/${projectId}/versions`)).versions);
+      showToast('Undid the last AI action');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to undo the AI action');
     }
   }
 
@@ -432,12 +599,12 @@ export default function EditorPage() {
     }
   }
 
-  async function handleGenerateShorts() {
+  async function handleGenerateShorts(topic: string) {
     setShortsBusy(true);
     try {
       const res = await apiFetch<{ shorts: any[] }>(`/api/ai/projects/${projectId}/shorts`, {
         method: 'POST',
-        body: JSON.stringify({ count: 3, clipDurationSeconds: 18 }),
+        body: JSON.stringify({ count: 3, clipDurationSeconds: 18, topic }),
       });
       setGeneratedShorts(res.shorts);
       showToast(`Generated ${res.shorts.length} editable 9:16 vertical short(s)`);
@@ -448,7 +615,7 @@ export default function EditorPage() {
     }
   }
 
-  async function handleStartExport(opts: { format: string; resolution: string; preset: string; burnCaptions: boolean }) {
+  async function handleStartExport(opts: { format: string; resolution: string; preset: string; burnCaptions: boolean; clipId?: string }) {
     try {
       const res = await apiFetch<{ job: any }>(`/api/projects/${projectId}/export`, {
         method: 'POST',
@@ -624,6 +791,49 @@ export default function EditorPage() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+            <BrandStudio timeline={timeline} onApply={handleApplyOp} />
+            <AvatarStudio key={projectId} projectId={projectId} onAdd={({ assetId, durationMs, title }) =>
+              addAssetToTimeline({ _id: assetId, originalFilename: title, kind: 'video' }, { startMs: 0, endMs: durationMs, durationMs })} />
+            <ReviewAccess key={`access-${projectId}`} projectId={projectId} />
+            <ReviewAccess key={`editor-access-${projectId}`} projectId={projectId} purpose="editor" />
+            <ReviewNotes key={`review-${projectId}`} projectId={projectId} tick={playheadTicks} seek={setPlayheadTicks} />
+            <WorkflowBuilder key={projectId} projectId={projectId} busy={aiBusy || queuedEditPending}
+              onPreview={handlePreviewReviewedPlan} onApply={handleApplyReviewedPlan} />
+            <PodcastStudio key={`podcast-${projectId}`} projectId={projectId} revision={project?.__v ?? 0}
+              onApply={handleApplyOp} seek={setPlayheadTicks} />
+            <DubbingStudio projectId={projectId} revision={project?.__v ?? 0} onComplete={refreshAfterDub} />
+            <label className="block text-xs">
+              Import captions (.srt or .vtt)
+              <input type="file" accept=".srt,.vtt" className="mt-1 block w-full text-xs"
+                onChange={async (event) => {
+                  const input = event.currentTarget;
+                  const file = input.files?.[0];
+                  input.value = '';
+                  if (!file) return;
+                  try {
+                    if (file.size > 256_000) throw new Error('Caption file is too large');
+                    const track = timeline.tracks.find((item) => item.type === 'captions' && !item.locked);
+                    if (!track) throw new Error('Unlock a captions track before importing');
+                    const cues = parseCaptionCues(await file.text());
+                    await handleApplyOp(cues.map(({ startMs, endMs, text }) => ({
+                      type: 'ADD_CLIP',
+                      clip: TimelineClipSchema.parse({
+                        id: crypto.randomUUID(), trackId: track.id, kind: 'caption', label: text.slice(0, 160),
+                        timelineStartTicks: msToTicks(startMs), durationTicks: msToTicks(endMs - startMs),
+                        textOverlay: { ...timeline.captionStyle, text },
+                      }),
+                    })), true, 'Import captions');
+                  } catch (error) {
+                    showToast(error instanceof Error ? error.message : 'Caption import failed');
+                  }
+                }} />
+            </label>
+            <ScreenRecorder onImport={async (file) => {
+              const response = await uploadProjectMedia<MediaAssetItem>(file, projectId, new AbortController().signal, () => undefined);
+              setMediaAssets((assets) => [response.asset, ...assets.filter((asset) => asset._id !== response.asset._id)]);
+              showToast('Screen recording added to media library');
+            }} />
+            <FootageSearch projectId={projectId} onAdd={addAssetToTimeline} />
             <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               Media Library ({mediaAssets.length})
             </p>
@@ -645,8 +855,13 @@ export default function EditorPage() {
                     <p className="text-[10px] text-[var(--text-muted)]">
                       {(asset.metadata.durationMs / 1000).toFixed(1)}s • {asset.status}
                     </p>
+                    {asset.license?.source === 'pexels' && asset.license.sourceUrl?.startsWith('https://www.pexels.com/') && (
+                      <a href={asset.license.sourceUrl} className="text-[10px] underline">{asset.license.attribution || 'Contributor'} · Pexels</a>
+                    )}
                   </div>
                 </div>
+                {(asset.kind === 'video' || asset.kind === 'audio') && asset.metadata.hasAudio &&
+                  <TranscriptEditor assetId={asset._id} />}
                 <div className="flex gap-1.5">
                   <button
                     type="button"
@@ -675,12 +890,42 @@ export default function EditorPage() {
 
         {/* Center Video Preview + Transport */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0">
-          <PreviewMonitor
-            timeline={timeline}
+          {activePreview && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
+              <p>Plan preview{activePreview.omitsGeneratedMusic ? ' · Generated music is added on apply' : ''}</p>
+              <button type="button" className="underline" onClick={() => { setPlanPreview(null); setIsPlaying(false); setPlayheadTicks(0); }}>Close preview</button>
+            </div>
+          )}
+          {activeComparison && (
+            <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
+              <span>Compare timelines</span>
+              <button type="button" aria-pressed={activeComparison.mode === 'saved'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'saved' }); }}>Saved v{activeComparison.version}</button>
+              <button type="button" aria-pressed={activeComparison.mode === 'current'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'current' }); }}>Current edit</button>
+              <button type="button" aria-pressed={activeComparison.mode === 'both'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'both' }); }}>Side by side</button>
+              <button type="button" className="ml-auto underline" onClick={() => { setIsPlaying(false); setComparison(null); }}>Close comparison</button>
+            </div>
+          )}
+          {selectedClip?.kind === 'video' && !isPlaying && !activePreview && !activeComparison && (
+            <MulticamGrid timeline={timeline} clip={selectedClip} tick={playheadTicks}
+              onCut={(operation) => void handleApplyOp(operation, true, 'Switch camera angle')} />
+          )}
+          {activeComparison?.mode === 'both' ? (
+            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-[var(--border-subtle)]" aria-label="Version comparison">
+              <section className="flex min-h-0 min-w-0 flex-col" aria-label="Saved timeline">
+                <p className="px-2 py-1 text-xs">Saved v{activeComparison.version}</p>
+                <PreviewMonitor timeline={activeComparison.timeline} playheadTicks={playheadTicks} isPlaying={isPlaying} playbackRate={playbackRate} muted />
+              </section>
+              <section className="flex min-h-0 min-w-0 flex-col" aria-label="Current timeline">
+                <p className="px-2 py-1 text-xs">Current edit · audio</p>
+                <PreviewMonitor timeline={timeline} playheadTicks={playheadTicks} isPlaying={isPlaying} playbackRate={playbackRate} />
+              </section>
+            </div>
+          ) : <PreviewMonitor
+            timeline={previewTimeline ?? timeline}
             playheadTicks={playheadTicks}
             isPlaying={isPlaying}
             playbackRate={playbackRate}
-          />
+          />}
           {/* Transport Bar */}
           <div className="h-11 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 flex items-center justify-between text-xs">
             <div className="flex items-center gap-2">
@@ -722,14 +967,21 @@ export default function EditorPage() {
         {/* Right AI & Inspector */}
         <RightInspector
           projectId={projectId}
+          revision={project?.__v ?? 0}
           timeline={timeline}
           selectedClip={selectedClip}
+          thumbnailSuggestions={selectedClip?.mediaAssetId ? findThumbnailSuggestions(selectedClip,
+            mediaMap.get(selectedClip.mediaAssetId)?.analysis?.visualSamples ?? []) : []}
+          playheadTicks={playheadTicks}
           aiMode={aiMode}
           onAiModeChange={setAiMode}
           aiMessages={aiMessages}
-          aiBusy={aiBusy}
+          aiBusy={aiBusy || queuedEditPending}
+          queuedEdit={queuedEdit}
+          onCancelQueuedEdit={handleCancelQueuedEdit}
           onSendAiInstruction={handleSendAiInstruction}
           onApplyReviewedPlan={handleApplyReviewedPlan}
+          onPreviewReviewedPlan={handlePreviewReviewedPlan}
           onApplyOp={handleApplyOp}
           onGenerateShorts={handleGenerateShorts}
           shortsBusy={shortsBusy}
@@ -786,6 +1038,16 @@ export default function EditorPage() {
                     {v.source} • {v.operationSummary}
                   </p>
                 </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                {v.aiUndoTool && v.versionNumber === project?.activeVersionNumber && v.aiAppliedRevision === project?.__v && (
+                  <button type="button" className="underline" onClick={() => void handleUndoAiAction(v.versionNumber)}>Undo last AI action</button>
+                )}
+                <button type="button" className="underline" onClick={() => {
+                  setIsPlaying(false);
+                  setPlanPreview(null);
+                  setComparison({ projectId, version: v.versionNumber, timeline: v.timelineSnapshot, mode: 'saved' });
+                  versionsDialogRef.current?.close();
+                }}>Compare</button>
                 <button
                   type="button"
                   onClick={() => handleRestoreVersion(v.versionNumber)}
@@ -793,6 +1055,7 @@ export default function EditorPage() {
                 >
                   Restore
                 </button>
+                </div>
               </div>
             ))}
           </div>

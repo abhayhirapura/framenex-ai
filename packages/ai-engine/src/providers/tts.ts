@@ -3,22 +3,36 @@ import path from 'node:path';
 import {
   detectMediaCapabilities,
   generateMacOSTTS,
+  generateEspeakTTS,
   probeMediaFile,
 } from '@framenex/media-engine';
 
 export interface TTSResult {
   filePath: string;
   durationMs: number;
-  provider: 'elevenlabs' | 'openai' | 'macos_say' | 'none';
+  provider: 'elevenlabs' | 'openai' | 'macos_say' | 'espeak_ng' | 'none';
 }
 
 export async function synthesizeSpeech(
   text: string,
   outputPath: string,
-  language: 'en' | 'hi' | 'hinglish' = 'en'
+  language: 'en' | 'hi' | 'hinglish' = 'en',
+  options: { localOnly?: boolean } = {},
 ): Promise<TTSResult> {
-  const pref = process.env.AI_TTS_PROVIDER || 'auto';
+  const configured = process.env.AI_TTS_PROVIDER || 'auto';
+  const pref = options.localOnly && !['macos_say', 'espeak_ng'].includes(configured) ? 'local' : configured;
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
+
+  async function verifySpeech(filePath: string, provider: Exclude<TTSResult['provider'], 'none'>): Promise<TTSResult> {
+    try {
+      const meta = await probeMediaFile(filePath);
+      if (meta.hasAudio && meta.durationMs > 0) return { filePath, durationMs: meta.durationMs, provider };
+    } catch {
+      // An unreadable response is eligible for the configured fallback.
+    }
+    await fs.rm(filePath, { force: true });
+    throw new Error('Speech provider produced no playable audio');
+  }
 
   if ((pref === 'auto' || pref === 'elevenlabs') && process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_VOICE_ID) {
     try {
@@ -40,8 +54,7 @@ export async function synthesizeSpeech(
       if (res.ok) {
         const mp3Path = outputPath.replace(/\.wav$/i, '.mp3');
         await fs.writeFile(mp3Path, Buffer.from(await res.arrayBuffer()));
-        const meta = await probeMediaFile(mp3Path);
-        return { filePath: mp3Path, durationMs: meta.durationMs, provider: 'elevenlabs' };
+        return await verifySpeech(mp3Path, 'elevenlabs');
       }
     } catch {
       // fall back
@@ -66,8 +79,7 @@ export async function synthesizeSpeech(
       });
       if (res.ok) {
         await fs.writeFile(outputPath, Buffer.from(await res.arrayBuffer()));
-        const meta = await probeMediaFile(outputPath);
-        return { filePath: outputPath, durationMs: meta.durationMs, provider: 'openai' };
+        return await verifySpeech(outputPath, 'openai');
       }
     } catch {
       // fall back
@@ -75,14 +87,22 @@ export async function synthesizeSpeech(
   }
 
   const caps = await detectMediaCapabilities();
-  if ((pref === 'auto' || pref === 'macos_say') && caps.hasMacOSSay) {
+  if ((['auto', 'local', 'macos_say'].includes(pref)) && caps.hasMacOSSay) {
     const voice = language === 'hi' ? 'Lekha' : 'Samantha';
     try {
-      const res = await generateMacOSTTS(text, outputPath, voice, 175);
-      return { filePath: outputPath, durationMs: res.durationMs, provider: 'macos_say' };
+      await generateMacOSTTS(text, outputPath, voice, 175);
+      return await verifySpeech(outputPath, 'macos_say');
     } catch {
-      const fallbackRes = await generateMacOSTTS(text, outputPath, 'Samantha', 175);
-      return { filePath: outputPath, durationMs: fallbackRes.durationMs, provider: 'macos_say' };
+      await fs.rm(outputPath, { force: true });
+    }
+  }
+
+  if (['auto', 'local', 'espeak_ng'].includes(pref)) {
+    try {
+      await generateEspeakTTS(text, outputPath, language === 'en' ? 'en' : 'hi');
+      return await verifySpeech(outputPath, 'espeak_ng');
+    } catch {
+      await fs.rm(outputPath, { force: true });
     }
   }
 

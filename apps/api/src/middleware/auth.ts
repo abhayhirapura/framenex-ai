@@ -36,23 +36,21 @@ export function signAuthToken(user: AuthUser): string {
   return jwt.sign(
     { sub: user.id, email: user.email, name: user.name, role: user.role },
     env.JWT_SECRET,
-    { expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
+    { algorithm: 'HS256', expiresIn: env.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
   );
 }
 
 export function verifyAuthToken(token: string): AuthUser | null {
   try {
-    const payload = jwt.verify(token, env.JWT_SECRET) as {
-      sub?: string;
-      email?: string;
-      name?: string;
-      role?: 'user' | 'admin';
-    };
-    if (!payload.sub || !payload.email) return null;
+    const payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (typeof payload !== 'object' || payload.aud !== undefined ||
+        typeof payload.sub !== 'string' || !isValidObjectId(payload.sub) ||
+        typeof payload.email !== 'string' || !payload.email ||
+        typeof payload.exp !== 'number') return null;
     return {
       id: payload.sub,
       email: payload.email,
-      name: payload.name || 'Creator',
+      name: typeof payload.name === 'string' && payload.name ? payload.name : 'Creator',
       role: payload.role === 'admin' ? 'admin' : 'user',
     };
   } catch {
@@ -72,7 +70,9 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
     res.status(401).json({ error: 'Authentication required or credential expired' });
     return;
   }
-  const account = await UserModel.findById(userId).select('email name role').lean<Omit<AuthUser, 'id'>>();
+  const account = await UserModel.findById(userId).select('email name role').lean<Omit<AuthUser, 'id'>>()
+    .catch((error: unknown) => { next(error); return undefined; });
+  if (account === undefined) return;
   if (!account) {
     res.status(401).json({ error: 'User account not found' });
     return;
@@ -105,7 +105,11 @@ export async function requireOwnedProject(
     return;
   }
 
-  const project = await ProjectModel.findById(projectId);
+  const project = await ProjectModel.findById(projectId).catch((error: unknown) => {
+    next(error);
+    return undefined;
+  });
+  if (project === undefined) return;
   if (!project) {
     res.status(404).json({ error: 'Project not found' });
     return;

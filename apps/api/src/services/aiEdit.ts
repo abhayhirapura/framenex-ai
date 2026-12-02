@@ -6,7 +6,7 @@ import { executeValidatedEditPlan, mapAssetTiming, planAIEdit, transcribeMediaFi
 import { detectSilences, generateAmbientMusicBed, probeMediaFile } from '@framenex/media-engine';
 import { getTimelineDurationTicks } from '@framenex/timeline-engine';
 import { AIConversationModel, MediaAssetModel, ProjectModel, TimelineVersionModel, TranscriptModel, UserModel } from '../db/models.js';
-import { hashFileSha256, storage } from '../storage/storageAdapter.js';
+import { getPrivateSourceStorage, hashFileSha256, mirrorGeneratedSource, storage, withMediaSource } from '../storage/storageAdapter.js';
 
 export class EditConflictError extends Error {}
 
@@ -49,34 +49,31 @@ export async function runProjectEdit(
   for (const mediaId of mediaIds.slice(0, 24)) {
     options.signal?.throwIfAborted();
     const asset = await MediaAssetModel.findOne({ _id: mediaId, ownerId: userId, workspaceId: project.workspaceId });
-    if (!asset || asset.kind !== 'video') continue;
-    const filePath = storage.resolveSafePath(asset.storageKey);
-
-    if (!options.cachedOnly && !asset.analysis?.silences?.length && asset.analysis?.status !== 'ready') {
-      const detected = await detectSilences(filePath, -32, 0.55).catch(() => []);
-      asset.analysis = { ...asset.analysis, status: 'ready', silences: detected };
-      await asset.save();
-    }
-
+    if (!asset || !['video', 'audio'].includes(asset.kind)) continue;
     let tr = await TranscriptModel.findOne({ mediaAssetId: asset._id, ownerId: userId });
-    if (!tr && !options.cachedOnly) {
-      const result = await transcribeMediaFile(
-        filePath,
-        asset.metadata?.durationMs || 5000,
-        user?.onboarding?.preferredLanguage || 'auto'
-      );
-      tr = await TranscriptModel.create({
-        mediaAssetId: asset._id,
-        ownerId: userId,
-        language: result.language,
-        provider: result.provider,
-        segments: result.segments,
-      });
+    const measureSilence = asset.analysis?.status !== 'ready';
+    if (!options.cachedOnly && (measureSilence || !tr)) {
+      await withMediaSource(asset, async (filePath) => {
+        if (measureSilence) {
+          const detected = await detectSilences(filePath, -32, 0.55);
+          asset.analysis = { ...asset.analysis, status: 'ready', silences: detected };
+          await asset.save();
+        }
+        options.signal?.throwIfAborted();
+        if (!tr) {
+          const result = await transcribeMediaFile(filePath, asset.metadata?.durationMs || 5000,
+            user?.onboarding?.preferredLanguage || 'auto', { signal: options.signal });
+          tr = await TranscriptModel.create({
+            mediaAssetId: asset._id, ownerId: userId, language: result.language,
+            provider: result.provider, segments: result.segments,
+          });
+        }
+      }, options.signal);
     }
     assetTiming.push({
       mediaAssetId: String(asset._id),
       silences: asset.analysis?.silences ?? [],
-      transcripts: Array.from(tr?.segments ?? [], (segment: AssetTiming['transcripts'][number]) => ({
+      transcripts: Array.from(tr?.provider === 'speech_activity_fallback' ? [] : tr?.segments ?? [], (segment: AssetTiming['transcripts'][number]) => ({
         id: segment.id, startMs: segment.startMs, endMs: segment.endMs,
         text: segment.text, speaker: segment.speaker, words: segment.words ?? [],
       })),
@@ -193,6 +190,7 @@ export async function executePlanWithAssets(params: {
   let musicAssetId: string | null = null;
   let musicAssetDurationMs = 0;
   let generatedKey: string | undefined;
+  let generatedInCloud = false;
   let committed = false;
 
   try {
@@ -204,7 +202,10 @@ export async function executePlanWithAssets(params: {
       await generateAmbientMusicBed(outPath, timelineDurationSec, musicAction.mood);
       signal?.throwIfAborted();
       const [probed, checksum, info] = await Promise.all([probeMediaFile(outPath), hashFileSha256(outPath), stat(outPath)]);
+      const sourceStorageBackend = await mirrorGeneratedSource(storageKey, outPath, info.size, checksum, signal);
+      generatedInCloud = sourceStorageBackend === 's3';
       const asset = await MediaAssetModel.create({
+        sourceStorageBackend,
         workspaceId: project.workspaceId,
         ownerId: userId,
         projectId: project._id,
@@ -237,6 +238,16 @@ export async function executePlanWithAssets(params: {
       restoreSnapshot,
     });
 
+    const lastAction = plan.actions.at(-1);
+    const priorActionTimeline = lastAction ? executeValidatedEditPlan({
+      timeline: project.timeline,
+      plan: { ...plan, actions: plan.actions.slice(0, -1) },
+      signal, assetTiming, musicAssetId, musicAssetDurationMs, restoreSnapshot,
+    }).timeline : null;
+    const priorJson = priorActionTimeline ? JSON.stringify(priorActionTimeline) : '';
+    const canUndoLast = Boolean(lastAction && priorJson && Buffer.byteLength(priorJson) <= 1024 * 1024 &&
+      priorJson !== JSON.stringify(result.timeline));
+
     await params.beforeCommit?.();
     signal?.throwIfAborted();
     const nextVersion = (project.activeVersionNumber || 1) + 1;
@@ -258,12 +269,14 @@ export async function executePlanWithAssets(params: {
       source: 'ai',
       operationSummary: result.appliedNotes.join('; ') || plan.summary,
       timelineSnapshot: result.timeline,
+      ...(canUndoLast ? { aiUndoSnapshot: priorActionTimeline, aiUndoTool: lastAction?.tool, aiAppliedRevision: project.__v ?? 0 } : {}),
     });
 
     return { appliedNotes: result.appliedNotes, versionNumber: nextVersion };
   } catch (error) {
     if (!committed && generatedKey) {
       if (musicAssetId) await MediaAssetModel.deleteOne({ _id: musicAssetId, ownerId: userId });
+      if (generatedInCloud) await getPrivateSourceStorage(generatedKey)?.remove(generatedKey).catch(() => undefined);
       await storage.deleteKey(generatedKey);
     }
     throw error;

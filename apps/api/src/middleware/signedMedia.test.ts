@@ -26,3 +26,11 @@ test('expired grants and session-shaped tokens do not authorize a stream', () =>
   assert.equal(verifyMediaGrant(expired, path, secret), null);
   assert.equal(verifyMediaGrant(session, path, secret), null);
 });
+
+test('review playback grants cannot be reused for an export download or a different render', () => {
+  const path = '/api/exports/0123456789abcdef01234567/review-stream';
+  const grant = signMediaGrant(path, user, secret);
+  assert.equal(verifyMediaGrant(grant, path, secret), user);
+  assert.equal(verifyMediaGrant(grant, path.replace('review-stream', 'download'), secret), null);
+  assert.equal(verifyMediaGrant(grant, path.replace('0123456789abcdef01234567', '2123456789abcdef01234567'), secret), null);
+});

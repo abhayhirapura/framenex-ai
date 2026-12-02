@@ -71,7 +71,7 @@ export async function callStructuredLLM<T>(
   systemPrompt: string,
   userPrompt: string,
   schema: { parse: (val: unknown) => T },
-  options: { signal?: AbortSignal; repairInvalidOutput?: boolean } = {},
+  options: { signal?: AbortSignal; repairInvalidOutput?: boolean; jsonSchema?: Record<string, unknown> } = {},
 ): Promise<{ data: T; providerUsed: ProviderName } | null> {
   const { activeProvider } = getLLMProviderStatus();
   if (activeProvider === 'heuristic') return null;
@@ -79,6 +79,9 @@ export async function callStructuredLLM<T>(
   if (!config) return null;
 
   const gemini = activeProvider === 'gemini';
+  const responseFormat = activeProvider === 'local' && process.env.LOCAL_LLM_JSON_SCHEMA === 'true' && options.jsonSchema
+    ? { type: 'json_schema', json_schema: { name: 'framenex_result', strict: true, schema: options.jsonSchema } }
+    : { type: 'json_object' };
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (config.key) {
     if (gemini) headers['x-goog-api-key'] = config.key;
@@ -103,7 +106,7 @@ export async function callStructuredLLM<T>(
           model: config.model,
           temperature: 0.2,
           max_tokens: 4096,
-          response_format: { type: 'json_object' },
+          response_format: responseFormat,
           messages: [{ role: 'system', content: system }, { role: 'user', content: userPrompt }],
         }),
       });

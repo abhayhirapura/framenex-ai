@@ -3,6 +3,7 @@ import {
   AspectRatioKey,
   TICKS_PER_SECOND,
   TimelineClip,
+  TimelineClipSchema,
   TimelineDocument,
   TimelineDocumentSchema,
   TimelineOperation,
@@ -12,11 +13,113 @@ import {
   ticksToMs,
 } from '@framenex/shared';
 
+export { exportOpenTimelineIO } from './openTimelineIO.js';
+
+export function isolateClipForExport(timeline: TimelineDocument, clipId: string): TimelineDocument {
+  const clip = timeline.clips.find((entry) => entry.id === clipId);
+  if (!clip) throw new TimelineValidationError('Selected clip is absent from the render snapshot');
+  const track = timeline.tracks.find((entry) => entry.id === clip.trackId);
+  if (!track) throw new TimelineValidationError('Selected clip has no track');
+  return { ...timeline, clips: [{ ...clip, timelineStartTicks: 0 }], tracks: [{ ...track, visible: true }], markers: [] };
+}
+
 export class TimelineValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'TimelineValidationError';
   }
+}
+
+export function getVisualLayers(timeline: TimelineDocument): TimelineClip[] {
+  const visibleTracks = new Map(timeline.tracks.filter((track) => track.visible).map((track) => [track.id, track.order]));
+  return timeline.clips
+    .filter((clip) => visibleTracks.has(clip.trackId) &&
+      (clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'procedural'))
+    .sort((a, b) => visibleTracks.get(b.trackId)! - visibleTracks.get(a.trackId)! ||
+      a.timelineStartTicks - b.timelineStartTicks);
+}
+
+export function getClipTransitionTicks(clip: TimelineClip, edge: 'in' | 'out'): number {
+  const transition = edge === 'in' ? clip.transitionIn : clip.transitionOut;
+  return transition.type === 'none' ? 0 : Math.min(Math.floor(clip.durationTicks / 2), transition.durationTicks);
+}
+
+export function getClipPositionPoints(clip: TimelineClip, axis: 'x' | 'y' | 'opacity' | 'volume' | 'rotation' | 'scale') {
+  const points = new Map<number, { offsetTicks: number; value: number; easing: 'linear' | 'ease_in' | 'ease_out' | 'ease_in_out' }>();
+  points.set(0, { offsetTicks: 0, value: axis === 'volume' ? clip.audio.volume : clip.transform[axis], easing: 'linear' });
+  for (const frame of clip.keyframes ?? []) {
+    if (frame.property !== axis || frame.offsetTicks > clip.durationTicks || !Number.isFinite(frame.value)) continue;
+    points.set(frame.offsetTicks, frame);
+  }
+  return [...points.values()].sort((a, b) => a.offsetTicks - b.offsetTicks);
+}
+
+export function getClipPositionAt(clip: TimelineClip, axis: 'x' | 'y' | 'opacity' | 'volume' | 'rotation' | 'scale', offsetTicks: number): number {
+  const points = getClipPositionPoints(clip, axis);
+  const nextIndex = points.findIndex((point) => point.offsetTicks > offsetTicks);
+  if (nextIndex === -1) return points.at(-1)!.value;
+  if (nextIndex === 0) return points[0].value;
+  const [a, b] = [points[nextIndex - 1], points[nextIndex]];
+  const t = (offsetTicks - a.offsetTicks) / (b.offsetTicks - a.offsetTicks);
+  const weight = b.easing === 'ease_in' ? t * t : b.easing === 'ease_out' ? t * (2 - t) :
+    b.easing === 'ease_in_out' ? t * t * (3 - 2 * t) : t;
+  return a.value + (b.value - a.value) * weight;
+}
+
+export interface ThumbnailFrameSample {
+  timestampMs: number;
+  meanLuma: number;
+  darkFraction: number;
+  brightFraction: number;
+  meanEdgeDifference: number;
+}
+
+export function findThumbnailSuggestions(clip: TimelineClip, samples: ThumbnailFrameSample[]): number[] {
+  if (clip.kind !== 'video' || clip.reversed) return [];
+  return samples.flatMap((sample) => {
+    if (![sample.timestampMs, sample.meanLuma, sample.darkFraction, sample.brightFraction, sample.meanEdgeDifference].every(Number.isFinite)) return [];
+    const offset = Math.round((msToTicks(sample.timestampMs) - clip.sourceStartTicks) / clip.speed);
+    if (offset < 0 || offset >= clip.durationTicks) return [];
+    const contrast = Math.min(1, Math.max(0, sample.meanEdgeDifference) / 25);
+    const clipped = Math.max(0, Math.min(1, sample.darkFraction + sample.brightFraction));
+    const exposure = 1 - Math.min(1, Math.abs(128 - sample.meanLuma) / 128);
+    return [{ offset, score: 2 * exposure + contrast - clipped }];
+  }).sort((a, b) => b.score - a.score || a.offset - b.offset)
+    .filter((frame, index, frames) => frames.findIndex((item) => item.offset === frame.offset) === index)
+    .slice(0, 3).map(({ offset }) => offset);
+}
+
+export function appendDubbingTrack(
+  doc: TimelineDocument,
+  trackId: string,
+  language: 'en' | 'hi' | 'hinglish',
+  lines: { startMs: number; endMs: number; text: string; assetId: string; durationMs: number }[],
+): TimelineDocument {
+  const label = { en: 'English', hi: 'Hindi', hinglish: 'Hinglish' }[language];
+  let timeline = applyOperation(doc, { type: 'ADD_TRACK', track: {
+    id: trackId, name: label + ' dub', type: 'audio',
+    order: Math.max(0, ...doc.tracks.map((track) => track.order)) + 1,
+    visible: true, muted: true, locked: false, solo: false, volume: 1,
+  } });
+  const total = getTimelineDurationTicks(doc);
+  let priorEnd = 0;
+  for (const [index, line] of lines.entries()) {
+    const start = msToTicks(line.startMs);
+    const slotEnd = msToTicks(line.endMs);
+    const sourceLength = msToTicks(line.durationMs);
+    if (!Number.isFinite(sourceLength) || sourceLength <= 0 || start < priorEnd || slotEnd <= start || slotEnd > total) {
+      throw new TimelineValidationError('Dub line does not fit the current timeline');
+    }
+    const durationTicks = Math.min(sourceLength, slotEnd - start);
+    const speed = sourceLength / durationTicks;
+    if (speed > 2) throw new TimelineValidationError('Dub line is too long for its time slot');
+    timeline = applyOperation(timeline, { type: 'ADD_CLIP', clip: TimelineClipSchema.parse({
+      id: `${trackId}-${index + 1}`, trackId, kind: 'audio', label: line.text.slice(0, 160),
+      timelineStartTicks: start, durationTicks, speed, sourceDurationTicks: sourceLength, mediaAssetId: line.assetId,
+    }) });
+    priorEnd = slotEnd;
+  }
+  return timeline;
 }
 
 export function createDefaultTimeline(options?: {
@@ -105,8 +208,10 @@ function assertClipBounds(clip: TimelineClip): void {
 
 export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation): TimelineDocument {
   const op = TimelineOperationSchema.parse(rawOp);
-  const next = cloneTimeline(doc);
+  return applyOperationToCopy(cloneTimeline(doc), op);
+}
 
+function applyOperationToCopy(next: TimelineDocument, op: TimelineOperation): TimelineDocument {
   switch (op.type) {
     case 'ADD_TRACK': {
       if (next.tracks.some((t) => t.id === op.track.id)) {
@@ -183,6 +288,23 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
         durationTicks: rightDuration,
         sourceStartTicks: rightSourceStart,
       };
+      const axes = ['x', 'y', 'opacity', 'volume', 'rotation', 'scale'] as const;
+      const leftFrames = clip.keyframes.filter((frame) => frame.offsetTicks <= leftDuration);
+      rightClip.keyframes = clip.keyframes.filter((frame) => frame.offsetTicks > leftDuration)
+        .map((frame) => ({ ...frame, offsetTicks: frame.offsetTicks - leftDuration }));
+      for (const axis of axes) {
+        const nextPoint = clip.keyframes.find((frame) => frame.property === axis && frame.offsetTicks > leftDuration &&
+          frame.offsetTicks <= clip.durationTicks);
+        const value = getClipPositionAt(clip, axis, leftDuration);
+        if (axis === 'volume') rightClip.audio.volume = value;
+        else rightClip.transform[axis] = value;
+        if (nextPoint && !leftFrames.some((frame) => frame.property === axis && frame.offsetTicks === leftDuration)) {
+          let id = `${op.newClipId}-split-${axis}`;
+          while (leftFrames.some((frame) => frame.id === id)) id += '-';
+          leftFrames.push({ id, property: axis, value, offsetTicks: leftDuration, easing: nextPoint.easing });
+        }
+      }
+      clip.keyframes = leftFrames.sort((a, b) => a.offsetTicks - b.offsetTicks);
       if (clip.reversed) clip.sourceStartTicks += Math.round(rightDuration * clip.speed);
       clip.durationTicks = leftDuration;
       next.clips.splice(idx + 1, 0, rightClip);
@@ -246,6 +368,100 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
       return next;
     }
 
+    case 'UPSERT_POSITION_KEYFRAME':
+    case 'UPSERT_OPACITY_KEYFRAME':
+    case 'UPSERT_SCALE_KEYFRAME':
+    case 'UPSERT_ROTATION_KEYFRAME':
+    case 'UPSERT_VOLUME_KEYFRAME':
+    case 'REMOVE_VOLUME_KEYFRAME':
+    case 'REMOVE_VISUAL_KEYFRAME':
+    case 'REMOVE_POSITION_KEYFRAME': {
+      const clip = next.clips.find((candidate) => candidate.id === op.clipId);
+      if (!clip) throw new TimelineValidationError(`Clip not found: ${op.clipId}`);
+      assertTrackExistsAndUnlocked(next, clip.trackId);
+      const isVolume = op.type === 'UPSERT_VOLUME_KEYFRAME' || op.type === 'REMOVE_VOLUME_KEYFRAME';
+      if (isVolume ? !['audio', 'video'].includes(clip.kind) : !['video', 'image', 'procedural'].includes(clip.kind)) {
+        throw new TimelineValidationError('Keyframe property is incompatible with this clip');
+      }
+      if (op.type === 'REMOVE_POSITION_KEYFRAME' || op.type === 'REMOVE_VISUAL_KEYFRAME' || op.type === 'REMOVE_VOLUME_KEYFRAME') {
+        const supported = op.type === 'REMOVE_VOLUME_KEYFRAME' ? ['volume'] : op.type === 'REMOVE_VISUAL_KEYFRAME' ? ['x', 'y', 'opacity', 'rotation', 'scale'] : ['x', 'y'];
+        clip.keyframes = clip.keyframes.filter((frame) => frame.id !== op.keyframeId || !supported.includes(frame.property));
+      } else {
+        if (op.keyframe.offsetTicks > clip.durationTicks) throw new TimelineValidationError('Keyframe falls outside the clip');
+        const remaining = clip.keyframes.filter((frame) => frame.id !== op.keyframe.id &&
+          (frame.property !== op.keyframe.property || frame.offsetTicks !== op.keyframe.offsetTicks));
+        if (remaining.length >= 64) throw new TimelineValidationError('Clip keyframe limit reached');
+        clip.keyframes = [...remaining, op.keyframe].sort((a, b) => a.offsetTicks - b.offsetTicks);
+      }
+      return next;
+    }
+
+    case 'APPLY_STEPPED_SPEED_RAMP': {
+      const index = next.clips.findIndex((candidate) => candidate.id === op.clipId);
+      const clip = next.clips[index];
+      if (!clip || !['video', 'audio'].includes(clip.kind)) throw new TimelineValidationError('Speed ramp requires an audio or video clip');
+      assertTrackExistsAndUnlocked(next, clip.trackId);
+      if (clip.reversed || clip.keyframes.length || clip.groupId) {
+        throw new TimelineValidationError('Speed ramp requires an ungrouped forward clip without keyframes');
+      }
+      const sourceTicks = Math.round(clip.durationTicks * clip.speed);
+      let cursor = clip.timelineStartTicks;
+      const segments = Array.from({ length: op.steps }, (_, i) => {
+        const start = Math.round(sourceTicks * i / op.steps);
+        const end = Math.round(sourceTicks * (i + 1) / op.steps);
+        const speed = op.startSpeed + (op.endSpeed - op.startSpeed) * i / (op.steps - 1);
+        const durationTicks = Math.round((end - start) / speed);
+        if (durationTicks < Math.ceil(TICKS_PER_SECOND / next.fps)) throw new TimelineValidationError('Ramp segments are shorter than one frame');
+        const id = i === 0 ? clip.id : `${op.segmentIdPrefix}-${i}`;
+        if (i > 0 && next.clips.some((other) => other.id === id)) throw new TimelineValidationError('Speed ramp segment ID already exists');
+        const segment: TimelineClip = {
+          ...structuredClone(clip), id, speed, durationTicks,
+          timelineStartTicks: cursor, sourceStartTicks: clip.sourceStartTicks + start,
+          transitionIn: i === 0 ? clip.transitionIn : { type: 'none', durationTicks: 0 },
+          transitionOut: i === op.steps - 1 ? clip.transitionOut : { type: 'none', durationTicks: 0 },
+          audio: { ...clip.audio, fadeInTicks: i === 0 ? clip.audio.fadeInTicks : 0,
+            fadeOutTicks: i === op.steps - 1 ? clip.audio.fadeOutTicks : 0 },
+        };
+        cursor += durationTicks;
+        assertClipBounds(segment);
+        return segment;
+      });
+      if (cursor > clip.timelineStartTicks + clip.durationTicks && next.clips.some((other) =>
+        other.id !== clip.id && other.trackId === clip.trackId &&
+        other.timelineStartTicks < cursor && other.timelineStartTicks + other.durationTicks > clip.timelineStartTicks + clip.durationTicks)) {
+        throw new TimelineValidationError('The longer speed ramp would overlap another clip on this track');
+      }
+      next.clips.splice(index, 1, ...segments);
+      return next;
+    }
+
+    case 'SWITCH_CAMERA_ANGLE': {
+      const clip = next.clips.find((item) => item.id === op.clipId);
+      const angle = next.clips.find((item) => item.id === op.angleClipId);
+      if (!clip || clip.kind !== 'video' || !angle || angle.kind !== 'video' || !angle.mediaAssetId ||
+          angle.trackId === clip.trackId || angle.reversed || clip.reversed) {
+        throw new TimelineValidationError('Choose a forward video angle on a separate track');
+      }
+      assertTrackExistsAndUnlocked(next, clip.trackId);
+      const end = clip.timelineStartTicks + clip.durationTicks;
+      if (op.switchTick < clip.timelineStartTicks || op.switchTick >= end ||
+          angle.timelineStartTicks > op.switchTick || angle.timelineStartTicks + angle.durationTicks < end) {
+        throw new TimelineValidationError('The alternate angle does not cover the remaining clip interval');
+      }
+      let result = next;
+      if (op.switchTick > clip.timelineStartTicks) {
+        result = applyOperation(next, { type: 'SPLIT_CLIP', clipId: clip.id, splitTick: op.switchTick, newClipId: op.newClipId });
+      }
+      const target = result.clips.find((item) => item.id === (op.switchTick === clip.timelineStartTicks ? clip.id : op.newClipId))!;
+      target.mediaAssetId = angle.mediaAssetId;
+      target.label = angle.label;
+      target.speed = angle.speed;
+      target.sourceStartTicks = angle.sourceStartTicks + Math.round((op.switchTick - angle.timelineStartTicks) * angle.speed);
+      target.sourceDurationTicks = angle.sourceDurationTicks;
+      assertClipBounds(target);
+      return result;
+    }
+
     case 'UPDATE_CLIP_SPEED': {
       const clip = next.clips.find((c) => c.id === op.clipId);
       if (!clip) throw new TimelineValidationError(`Clip not found: ${op.clipId}`);
@@ -254,6 +470,7 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
       const ratio = clip.speed / op.speed;
       clip.speed = op.speed;
       clip.durationTicks = Math.max(Math.round(TICKS_PER_SECOND * 0.1), Math.round(oldDuration * ratio));
+      clip.keyframes = clip.keyframes.map((frame) => ({ ...frame, offsetTicks: Math.round(frame.offsetTicks * clip.durationTicks / oldDuration) }));
       assertClipBounds(clip);
       return next;
     }
@@ -263,6 +480,69 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
       if (!clip) throw new TimelineValidationError(`Clip not found: ${op.clipId}`);
       assertTrackExistsAndUnlocked(next, clip.trackId);
       clip.colorGrade = { ...clip.colorGrade, ...op.colorGrade };
+      return next;
+    }
+
+    case 'ATTACH_MOTION_PATH': {
+      const clip = next.clips.find((item) => item.id === op.clipId);
+      const source = next.clips.find((item) => item.id === op.sourceClipId);
+      if (!clip || !['video', 'image', 'procedural'].includes(clip.kind) || !source || source.kind !== 'video' ||
+          source.reversed || source.trackId === clip.trackId) {
+        throw new TimelineValidationError('Select a visual overlay on a separate track and a forward video source');
+      }
+      assertTrackExistsAndUnlocked(next, clip.trackId);
+      if (source.transform.rotation || source.keyframes.some((frame) => ['x', 'y', 'scale', 'rotation'].includes(frame.property))) {
+        throw new TimelineValidationError('Motion attachment requires a source with fixed position, scale, and no rotation');
+      }
+      if (clip.keyframes.some((frame) => frame.property === 'x' || frame.property === 'y')) {
+        throw new TimelineValidationError('Remove existing overlay position keyframes before attaching motion');
+      }
+
+      const fit = Math.min(next.width / op.sourceWidth, next.height / op.sourceHeight) * source.transform.scale;
+      const first = op.points[0];
+      const sampled = op.points.length <= 30 ? op.points :
+        Array.from({ length: 30 }, (_, index) => op.points[Math.round(index * (op.points.length - 1) / 29)]);
+      let priorOffset = -1;
+      const offsets = sampled.map((point, index) => {
+        const localTicks = Math.round((msToTicks(point.timestampMs) - source.sourceStartTicks) / source.speed);
+        const offsetTicks = source.timelineStartTicks + localTicks - clip.timelineStartTicks;
+        if (localTicks < 0 || localTicks > source.durationTicks || offsetTicks <= priorOffset || offsetTicks > clip.durationTicks) {
+          throw new TimelineValidationError('The overlay must cover the ordered tracked interval');
+        }
+        priorOffset = offsetTicks;
+        const x = clip.transform.x + (point.x - first.x) * op.sourceWidth * fit;
+        const y = clip.transform.y + (point.y - first.y) * op.sourceHeight * fit;
+        if (Math.abs(x) > 4000 || Math.abs(y) > 4000) throw new TimelineValidationError('Motion moves the overlay outside supported bounds');
+        return [
+          { id: `tracked-x-${index}`, property: 'x' as const, offsetTicks, value: x, easing: 'linear' as const },
+          { id: `tracked-y-${index}`, property: 'y' as const, offsetTicks, value: y, easing: 'linear' as const },
+        ];
+      }).flat();
+      if (clip.keyframes.length + offsets.length > 64) throw new TimelineValidationError('Clip keyframe limit reached');
+      const ids = new Set(clip.keyframes.map((frame) => frame.id));
+      for (const frame of offsets) {
+        while (ids.has(frame.id)) frame.id += '-';
+        ids.add(frame.id);
+      }
+      clip.keyframes = [...clip.keyframes, ...offsets].sort((a, b) => a.offsetTicks - b.offsetTicks);
+      return next;
+    }
+
+    case 'SET_ELLIPSE_MASK': {
+      const clip = next.clips.find((candidate) => candidate.id === op.clipId);
+      if (!clip || !['video', 'image', 'procedural'].includes(clip.kind)) throw new TimelineValidationError('Choose a visual clip');
+      assertTrackExistsAndUnlocked(next, clip.trackId);
+      if (op.settings) clip.ellipseMask = op.settings;
+      else delete clip.ellipseMask;
+      return next;
+    }
+
+    case 'SET_CHROMA_KEY': {
+      const clip = next.clips.find((candidate) => candidate.id === op.clipId);
+      if (!clip || !['video', 'image', 'procedural'].includes(clip.kind)) throw new TimelineValidationError('Chroma key requires a visual clip');
+      assertTrackExistsAndUnlocked(next, clip.trackId);
+      if (op.settings) clip.chromaKey = op.settings;
+      else delete clip.chromaKey;
       return next;
     }
 
@@ -299,7 +579,9 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
       if (!clip.textOverlay) {
         throw new TimelineValidationError(`Clip ${op.clipId} has no text overlay`);
       }
+      const textChanged = op.textOverlay.text !== undefined && op.textOverlay.text !== clip.textOverlay.text;
       clip.textOverlay = { ...clip.textOverlay, ...op.textOverlay };
+      if (textChanged && !op.textOverlay.wordTimings) delete clip.textOverlay.wordTimings;
       return next;
     }
 
@@ -320,15 +602,17 @@ export function applyOperation(doc: TimelineDocument, rawOp: TimelineOperation):
         if (op.height) next.height = op.height;
       }
       if (op.fps) next.fps = op.fps;
+      if (op.duckMusic !== undefined) next.duckMusic = op.duckMusic;
       return next;
     }
   }
 }
 
 export function applyOperations(doc: TimelineDocument, ops: TimelineOperation[]): TimelineDocument {
-  let current = doc;
+  if (!ops.length) return doc;
+  let current = cloneTimeline(doc);
   for (const op of ops) {
-    current = applyOperation(current, op);
+    current = applyOperationToCopy(current, TimelineOperationSchema.parse(op));
   }
   return current;
 }
@@ -348,6 +632,35 @@ export function mapSourceInterval(
   const first = clip.timelineStartTicks + Math.round(offsetStart / clip.speed);
   const last = clip.timelineStartTicks + Math.min(clip.durationTicks, Math.round(offsetEnd / clip.speed));
   return last > first ? { startTicks: first, endTicks: last } : null;
+}
+
+export function getTimedCaption(clip: TimelineClip, mode: TimelineDocument['captionStyle']['mode']) {
+  const overlay = clip.textOverlay;
+  if (clip.kind !== 'caption' || !overlay?.wordTimings?.length || ['fade', 'pop'].includes(overlay.animation)) return null;
+  const cumulative = overlay.animation === 'karaoke' || mode === 'karaoke';
+  if (!cumulative && mode !== 'word_highlight') return null;
+  let cursor = 0;
+  const spans = overlay.wordTimings.flatMap((word) => {
+    if (word.from < cursor || word.to <= word.from || word.to > overlay.text.length) return [];
+    const mapped = mapSourceInterval(clip, word.startTicks, word.endTicks);
+    if (!mapped) return [];
+    cursor = word.to;
+    return [{ from: word.from, to: word.to, ...mapped }];
+  });
+  return spans.length ? { text: overlay.text, cumulative, spans } : null;
+}
+
+export function getCaptionTextRuns(caption: NonNullable<ReturnType<typeof getTimedCaption>>, tick: number) {
+  const runs: { text: string; highlighted: boolean }[] = [];
+  let cursor = 0;
+  for (const span of caption.spans) {
+    if (span.from > cursor) runs.push({ text: caption.text.slice(cursor, span.from), highlighted: false });
+    runs.push({ text: caption.text.slice(span.from, span.to),
+      highlighted: span.startTicks <= tick && (caption.cumulative || tick < span.endTicks) });
+    cursor = span.to;
+  }
+  if (cursor < caption.text.length) runs.push({ text: caption.text.slice(cursor), highlighted: false });
+  return runs;
 }
 
 /**
@@ -446,6 +759,40 @@ function formatVttTimestamp(ms: number): string {
   return formatSrtTimestamp(ms).replace(',', '.');
 }
 
+export function parseCaptionCues(source: string): { startMs: number; endMs: number; text: string }[] {
+  if (source.length > 128_000) throw new TimelineValidationError('Caption file is too large');
+  const normalized = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  const blocks = normalized.split(/\n[ \t]*\n/);
+  const webVtt = /^WEBVTT(?:[ \t]|\n|$)/.test(blocks[0]);
+  if (webVtt) blocks.shift();
+
+  function timestamp(value: string) {
+    const match = /^(?:(\d{2,3}):)?([0-5]\d):([0-5]\d)[.,](\d{3})$/.exec(value);
+    if (!match) throw new TimelineValidationError('Invalid caption timestamp');
+    return Number(match[1] ?? 0) * 3_600_000 + Number(match[2]) * 60_000 + Number(match[3]) * 1000 + Number(match[4]);
+  }
+
+  const cues = [];
+  for (const block of blocks) {
+    if (!block || (webVtt && /^(?:NOTE(?:\s|$)|STYLE(?:\n|$)|REGION(?:\n|$))/.test(block))) continue;
+    const lines = block.split('\n');
+    const timing = lines.shift()!;
+    const row = timing.includes('-->') ? timing : lines.shift() ?? '';
+    const match = /^(\S+)[ \t]+-->[ \t]+(\S+)(?:[ \t].*)?$/.exec(row.trim());
+    if (!match) throw new TimelineValidationError('Expected SRT or WebVTT caption timing');
+    const startMs = timestamp(match[1]);
+    const endMs = timestamp(match[2]);
+    const text = lines.join('\n').trim();
+    if (endMs <= startMs || endMs > 86_400_000 || !text || text.length > 500) {
+      throw new TimelineValidationError('Invalid caption duration or text');
+    }
+    cues.push({ startMs, endMs, text });
+    if (cues.length > 100) throw new TimelineValidationError('Import up to 100 captions at once');
+  }
+  if (!cues.length) throw new TimelineValidationError('Caption file contains no cues');
+  return cues;
+}
+
 export function exportCaptionsToSRT(doc: TimelineDocument): string {
   const captionClips = doc.clips
     .filter((c) => c.kind === 'caption' && c.textOverlay?.text)
@@ -475,4 +822,37 @@ export function exportCaptionsToVTT(doc: TimelineDocument): string {
     .join('\n\n');
 
   return `WEBVTT\n\n${body}${body ? '\n' : ''}`;
+}
+
+/** Only retry clip-local edits whose entire clip and track still match the edit baseline. */
+export function canRebaseClipEdits(base: TimelineDocument, latest: TimelineDocument, operations: TimelineOperation[]) {
+  if (base.id !== latest.id || base.width !== latest.width || base.height !== latest.height || base.fps !== latest.fps ||
+      !operations.length) return false;
+  return operations.every((op) => {
+    switch (op.type) {
+      case 'UPDATE_CLIP_AUDIO':
+      case 'UPDATE_CLIP_TRANSFORM':
+      case 'UPDATE_CLIP_COLOR':
+      case 'SET_CHROMA_KEY':
+      case 'SET_ELLIPSE_MASK':
+      case 'UPSERT_POSITION_KEYFRAME':
+      case 'UPSERT_OPACITY_KEYFRAME':
+      case 'UPSERT_SCALE_KEYFRAME':
+      case 'UPSERT_ROTATION_KEYFRAME':
+      case 'UPSERT_VOLUME_KEYFRAME':
+      case 'REMOVE_POSITION_KEYFRAME':
+      case 'REMOVE_VISUAL_KEYFRAME':
+      case 'REMOVE_VOLUME_KEYFRAME': {
+        const before = base.clips.find((clip) => clip.id === op.clipId);
+        const after = latest.clips.find((clip) => clip.id === op.clipId);
+        if (!before || !after || JSON.stringify(before) !== JSON.stringify(after)) return false;
+        const priorTrack = base.tracks.find((track) => track.id === before.trackId);
+        const currentTrack = latest.tracks.find((track) => track.id === after.trackId);
+        return Boolean(priorTrack && currentTrack && !currentTrack.locked &&
+          JSON.stringify(priorTrack) === JSON.stringify(currentTrack));
+      }
+      default:
+        return false;
+    }
+  });
 }

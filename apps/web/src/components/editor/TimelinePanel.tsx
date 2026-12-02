@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,10 +18,20 @@ import {
   TimelineClip,
   TimelineDocument,
   TimelineOperation,
+  TrackType,
   formatTicksToTimecode,
   ticksToSeconds,
 } from '@framenex/shared';
 import { getTimelineDurationTicks } from '@framenex/timeline-engine';
+
+const compatibleLanes: Record<TimelineClip['kind'], TrackType[]> = {
+  video: ['video', 'secondary_video', 'broll'],
+  image: ['video', 'secondary_video', 'broll', 'image'],
+  procedural: ['video', 'secondary_video', 'broll'],
+  audio: ['audio', 'music', 'sfx'],
+  text: ['text'],
+  caption: ['captions'],
+};
 
 interface TimelinePanelProps {
   timeline: TimelineDocument;
@@ -49,10 +59,31 @@ export function TimelinePanel({
   onZoomChange,
 }: TimelinePanelProps) {
   const lanesRef = useRef<HTMLDivElement>(null);
+  const draggedClip = useRef<{ clip: TimelineClip; grabOffset: number } | null>(null);
+  const pointerDrag = useRef<{ id: number; clip: TimelineClip; grabOffset: number; x: number; y: number } | null>(null);
+  const [dropPreview, setDropPreview] = useState<{ trackId: string; tick: number; width: number } | null>(null);
 
   const totalTicks = Math.max(TICKS_PER_SECOND * 15, getTimelineDurationTicks(timeline) + TICKS_PER_SECOND * 5);
   const totalSec = ticksToSeconds(totalTicks);
   const trackWidthPx = Math.max(700, Math.round(totalSec * zoomPxPerSec));
+  const rulerStep = Math.max(1, Math.ceil(totalSec / 600));
+
+  function dropPosition(clip: TimelineClip, trackId: string, left: number, x: number, grabOffset: number) {
+    const track = timeline.tracks.find((candidate) => candidate.id === trackId);
+    if (!track || track.locked || !compatibleLanes[clip.kind].includes(track.type)) return null;
+    const seconds = Math.max(0, (x - left - grabOffset) / zoomPxPerSec);
+    return Math.round(Math.round(seconds * timeline.fps) * TICKS_PER_SECOND / timeline.fps);
+  }
+
+  function pointerTarget(event: React.PointerEvent<HTMLSpanElement>) {
+    const drag = pointerDrag.current;
+    if (!drag || drag.id !== event.pointerId || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6) return null;
+    const lane = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-timeline-lane]');
+    if (!lane || !lanesRef.current?.contains(lane)) return null;
+    const trackId = lane.dataset.timelineLane!;
+    const tick = dropPosition(drag.clip, trackId, lane.getBoundingClientRect().left, event.clientX, drag.grabOffset);
+    return tick === null ? null : { trackId, tick, width: Math.max(18, ticksToSeconds(drag.clip.durationTicks) * zoomPxPerSec) };
+  }
 
   function handleRulerClick(e: React.MouseEvent<HTMLDivElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -106,6 +137,12 @@ export function TimelinePanel({
             <Scissors className="h-3.5 w-3.5 text-[var(--cyan)]" />
             Split
           </button>
+          <button type="button" className="rounded border border-[var(--border-subtle)] px-2 py-1"
+            onClick={() => onApplyOp({ type: 'ADD_TRACK', track: {
+              id: crypto.randomUUID(), type: 'secondary_video', name: 'Camera angle',
+              order: Math.max(0, ...timeline.tracks.map((track) => track.order)) + 1,
+              visible: false, muted: true, locked: false, solo: false, volume: 1,
+            } }, true, 'Add camera angle track')}>Add angle track</button>
           {selectedClip && (
             <>
               <button
@@ -187,6 +224,17 @@ export function TimelinePanel({
                 {tr.name}
               </span>
               <div className="flex items-center gap-1 shrink-0">
+                {['audio', 'video', 'broll', 'music', 'sfx'].includes(tr.type) && <>
+                  <select aria-label={`${tr.name} gain`} value={tr.volume}
+                    className="max-w-14 rounded bg-[var(--bg-canvas)] text-[10px]"
+                    onChange={(event) => onApplyOp({ type: 'UPDATE_TRACK', trackId: tr.id, patch: { volume: Number(event.target.value) } })}>
+                    {[...new Set([0, 0.25, 0.5, 0.75, 0.8, 1, 1.25, 1.5, 2, tr.volume])].sort((a, b) => a - b).map((gain) =>
+                      <option key={gain} value={gain}>{Math.round(gain * 100)}%</option>)}
+                  </select>
+                  <button type="button" title="Solo audio" aria-label={`Solo ${tr.name}`} aria-pressed={tr.solo}
+                    className={tr.solo ? 'text-[var(--warning)]' : 'text-[var(--text-muted)]'}
+                    onClick={() => onApplyOp({ type: 'UPDATE_TRACK', trackId: tr.id, patch: { solo: !tr.solo } })}>S</button>
+                </>}
                 <button
                   type="button"
                   onClick={() => onApplyOp({ type: 'UPDATE_TRACK', trackId: tr.id, patch: { locked: !tr.locked } })}
@@ -224,8 +272,9 @@ export function TimelinePanel({
               onClick={handleRulerClick}
               className="sticky top-0 z-20 h-6 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] cursor-pointer flex items-end"
             >
-              {Array.from({ length: Math.ceil(totalSec) + 1 }).map((_, sec) => {
-                const showLabel = zoomPxPerSec >= 35 || sec % 5 === 0;
+              {Array.from({ length: Math.floor(totalSec / rulerStep) + 1 }).map((_, index) => {
+                const sec = index * rulerStep;
+                const showLabel = zoomPxPerSec * rulerStep >= 35 || sec % 5 === 0;
                 return (
                   <div
                     key={sec}
@@ -238,6 +287,14 @@ export function TimelinePanel({
                   </div>
                 );
               })}
+              {timeline.markers.map((marker) => (
+                <button type="button" key={marker.id} title={marker.label}
+                  aria-label={`Seek to marker ${marker.label}`}
+                  className="absolute top-0 z-10 h-2.5 w-2.5 -translate-x-1/2 rounded-b-sm focus-visible:outline focus-visible:outline-white"
+                  style={{ left: ticksToSeconds(marker.tick) * zoomPxPerSec, backgroundColor: marker.color }}
+                  onClick={(event) => { event.stopPropagation(); onSeek(marker.tick); }}
+                />
+              ))}
             </div>
 
             {/* Playhead Needle */}
@@ -255,6 +312,23 @@ export function TimelinePanel({
               return (
                 <div
                   key={tr.id}
+                  data-timeline-lane={tr.id}
+                  onDragOver={(event) => {
+                    const drag = draggedClip.current;
+                    if (!drag || tr.locked || !compatibleLanes[drag.clip.kind].includes(tr.type)) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'move';
+                  }}
+                  onDrop={(event) => {
+                    const drag = draggedClip.current;
+                    if (!drag || tr.locked || !compatibleLanes[drag.clip.kind].includes(tr.type)) return;
+                    event.preventDefault();
+                    draggedClip.current = null;
+                    const tick = dropPosition(drag.clip, tr.id, event.currentTarget.getBoundingClientRect().left, event.clientX, drag.grabOffset);
+                    if (tick === null) return;
+                    onApplyOp({ type: 'MOVE_CLIP', clipId: drag.clip.id, targetTrackId: tr.id,
+                      timelineStartTicks: tick }, true, 'Move clip');
+                  }}
                   onClick={(e) => {
                     if (e.target === e.currentTarget) {
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -264,6 +338,9 @@ export function TimelinePanel({
                   }}
                   className="relative h-9 border-b border-[var(--border-subtle)]/70"
                 >
+                  {dropPreview?.trackId === tr.id && <div aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-1 z-20 rounded border-2 border-dashed border-white bg-white/20"
+                    style={{ left: ticksToSeconds(dropPreview.tick) * zoomPxPerSec, width: dropPreview.width }} />}
                   {clips.map((clip) => {
                     const leftPx = ticksToSeconds(clip.timelineStartTicks) * zoomPxPerSec;
                     const widthPx = Math.max(18, ticksToSeconds(clip.durationTicks) * zoomPxPerSec);
@@ -273,6 +350,30 @@ export function TimelinePanel({
                     return (
                       <div
                         key={clip.id}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={clip.label}
+                        aria-pressed={isSelected}
+                        onKeyDown={(event) => {
+                          if (event.target !== event.currentTarget) return;
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            onSelectClip(clip.id);
+                          } else if (!tr.locked && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            nudgeClip(clip, (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 10 : 1) / timeline.fps);
+                          }
+                        }}
+                        draggable={!tr.locked}
+                        onDragStart={(event) => {
+                          draggedClip.current = { clip, grabOffset: event.clientX - event.currentTarget.getBoundingClientRect().left };
+                          event.dataTransfer.effectAllowed = 'move';
+                          event.dataTransfer.setData('application/x-framenex-clip', clip.id);
+                          onSelectClip(clip.id);
+                        }}
+                        onDragEnd={() => { draggedClip.current = null; }}
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectClip(clip.id);
@@ -299,6 +400,34 @@ export function TimelinePanel({
                           </div>
                         )}
                         <span className="relative z-10 truncate">{clip.label}</span>
+                        {!tr.locked && isSelected && (
+                          <span aria-hidden="true" title="Drag to move clip"
+                            className="absolute inset-y-0 right-0 z-10 grid w-5 touch-none cursor-grab place-items-center bg-black/30"
+                            onPointerDown={(event) => {
+                              if (!event.isPrimary || event.pointerType === 'mouse') return;
+                              event.preventDefault();
+                              const rect = event.currentTarget.parentElement!.getBoundingClientRect();
+                              pointerDrag.current = { id: event.pointerId, clip, grabOffset: event.clientX - rect.left,
+                                x: event.clientX, y: event.clientY };
+                              event.currentTarget.setPointerCapture(event.pointerId);
+                            }}
+                            onPointerMove={(event) => {
+                              if (pointerDrag.current?.id === event.pointerId) setDropPreview(pointerTarget(event));
+                            }}
+                            onPointerUp={(event) => {
+                              if (pointerDrag.current?.id !== event.pointerId) return;
+                              const target = pointerTarget(event);
+                              pointerDrag.current = null;
+                              setDropPreview(null);
+                              if (target) onApplyOp({ type: 'MOVE_CLIP', clipId: clip.id, targetTrackId: target.trackId,
+                                timelineStartTicks: target.tick }, true, 'Move clip');
+                            }}
+                            onLostPointerCapture={(event) => {
+                              if (pointerDrag.current?.id !== event.pointerId) return;
+                              pointerDrag.current = null;
+                              setDropPreview(null);
+                            }}>⠿</span>
+                        )}
                       </div>
                     );
                   })}

@@ -3,6 +3,7 @@ import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Router, Response } from 'express';
 import multer from 'multer';
+import { z } from 'zod';
 import { assembleUpload, chunkBytes, createUploadSession, receivedChunks, storeChunk, UploadError, uploadManifestSchema, withUploadSession } from '../storage/uploadSessions.js';
 import { inspectMagicBytes, probeMediaFile } from '@framenex/media-engine';
 import { env } from '../config/env.js';
@@ -15,9 +16,11 @@ import {
   WorkspaceModel,
   isValidObjectId,
 } from '../db/models.js';
+import { parseByteRange } from '../middleware/byteRange.js';
 import { AuthedRequest, requireAuth } from '../middleware/auth.js';
+import { canStreamEditorAsset } from '../middleware/projectEditor.js';
 import { QUEUE_NAMES, mediaIngestQueue } from '../queues/queues.js';
-import { storage } from '../storage/storageAdapter.js';
+import { getPrivateDerivativeStorage, getPrivateSourceStorage, storage } from '../storage/storageAdapter.js';
 
 export const mediaRouter = Router();
 mediaRouter.use(requireAuth);
@@ -88,12 +91,14 @@ async function finalizeUpload(
     throw new UploadError(400, 'File could not be verified as valid media');
   }
 
+  const objects = getPrivateSourceStorage();
   const reserved = await UserModel.updateOne(quotaFilter(actor.id, file.sizeBytes), { $inc: { storageUsedBytes: file.sizeBytes } });
   if (reserved.modifiedCount !== 1) throw new UploadError(413, 'Storage quota exceeded');
 
   const storageKey = `originals/${actor.id}/${crypto.randomUUID()}${format.ext}`;
   let asset;
   let stored = false;
+  let cloudStored = false;
   try {
     const workspaceId = project?.workspaceId ?? (await WorkspaceModel.findOneAndUpdate(
       { slug: `studio-${actor.id}`, ownerId: actor.id },
@@ -105,12 +110,17 @@ async function finalizeUpload(
     ))._id;
     const saved = await storage.storeFromTemp(file.tempPath, storageKey);
     stored = true;
+    if (objects) {
+      await objects.putOriginal(storageKey, file.tempPath, saved.sizeBytes, saved.sha256, AbortSignal.timeout(10 * 60_000));
+      cloudStored = true;
+    }
     asset = await MediaAssetModel.create({
       workspaceId,
       ownerId: actor.id,
       projectId: project?._id ?? null,
       originalFilename: path.basename(file.filename).slice(0, 160),
       storageKey,
+      sourceStorageBackend: cloudStored ? 's3' : 'local',
       kind: format.kind,
       mimeType: format.mimeType,
       sizeBytes: saved.sizeBytes,
@@ -129,6 +139,7 @@ async function finalizeUpload(
       status: 'processing',
     });
   } catch (error) {
+    if (cloudStored && objects) await objects.remove(storageKey).catch(() => undefined);
     if (stored) await storage.deleteKey(storageKey);
     await UserModel.updateOne({ _id: actor.id }, { $inc: { storageUsedBytes: -file.sizeBytes } });
     throw error;
@@ -307,54 +318,58 @@ mediaRouter.get('/:id/stream', async (req: AuthedRequest, res: Response) => {
     return;
   }
   if (String(asset.ownerId) !== req.user!.id && req.user!.role !== 'admin') {
-    res.status(403).json({ error: 'Access denied' });
-    return;
+    if (!await canStreamEditorAsset(req.user!.id, asset)) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
   }
 
   const useProxy = req.query.quality === 'proxy' && asset.proxyStorageKey;
   const key = useProxy ? asset.proxyStorageKey! : asset.storageKey;
-  const filePath = storage.resolveSafePath(key);
-  const stat = await fs.stat(filePath).catch(() => null);
-  if (!stat) {
+  const remote = useProxy ? typeof asset.proxyCloudBytes === 'number' : asset.sourceStorageBackend === 's3';
+  const filePath = remote ? null : storage.resolveSafePath(key);
+  const size = filePath ? (await fs.stat(filePath).catch(() => null))?.size : useProxy ? asset.proxyCloudBytes : asset.sizeBytes;
+  if (typeof size !== 'number') {
     res.status(404).json({ error: 'Media file missing from storage' });
     return;
   }
 
-  const range = req.headers.range;
-  const contentType = useProxy ? 'video/mp4' : asset.mimeType || 'application/octet-stream';
-
-  if (range) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-    const first = match?.[1] || '';
-    const last = match?.[2] || '';
-    const start = first ? Number(first) : Math.max(0, stat.size - Number(last));
-    const end = first && last ? Math.min(stat.size - 1, Number(last)) : stat.size - 1;
-    if (
-      !match || (!first && !last) ||
-      (first && !Number.isSafeInteger(Number(first))) ||
-      (last && !Number.isSafeInteger(Number(last))) ||
-      start >= stat.size || end < start
-    ) {
-      res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
-      return;
-    }
-    res.writeHead(206, {
-      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-      'Accept-Ranges': 'bytes',
-      'Content-Length': end - start + 1,
-      'Content-Type': contentType,
-      'Cross-Origin-Resource-Policy': 'cross-origin',
-    });
-    createReadStream(filePath, { start, end }).on('error', (error) => res.destroy(error)).pipe(res);
-  } else {
-    res.writeHead(200, {
-      'Content-Length': stat.size,
-      'Accept-Ranges': 'bytes',
-      'Content-Type': contentType,
-      'Cross-Origin-Resource-Policy': 'cross-origin',
-    });
-    createReadStream(filePath).on('error', (error) => res.destroy(error)).pipe(res);
+  const range = req.headers.range === undefined ? undefined : parseByteRange(req.headers.range, size);
+  if (range === null) {
+    res.status(416).setHeader('Content-Range', 'bytes */' + size).end();
+    return;
   }
+  const { start, end } = range ?? {};
+
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const partial = start !== undefined && end !== undefined;
+  const length = partial ? end! - start! + 1 : size;
+  let stream: import('node:stream').Readable;
+  try {
+    if (filePath) {
+      stream = createReadStream(filePath, { start, end });
+    } else {
+      const objects = useProxy ? getPrivateDerivativeStorage('proxies') : getPrivateSourceStorage(key);
+      if (!objects) throw new Error('Cloud media storage unavailable');
+      const object = await objects.open(key, controller.signal, partial ? `bytes=${start}-${end}` : undefined);
+      if (object.size !== length) { object.stream.destroy(); throw new Error('Unexpected cloud response length'); }
+      stream = object.stream;
+    }
+  } catch {
+    if (!controller.signal.aborted) res.status(503).json({ error: 'Media storage unavailable' });
+    return;
+  }
+  res.once('close', () => stream.destroy());
+  if (partial) res.setHeader('Content-Range', `bytes ${start}-${end}/${size}`);
+  res.writeHead(partial ? 206 : 200, {
+    'Content-Length': length,
+    'Accept-Ranges': 'bytes',
+    'Content-Type': useProxy ? 'video/mp4' : asset.mimeType || 'application/octet-stream',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+  });
+  stream.on('error', (error) => res.destroy(error)).pipe(res);
 });
 
 mediaRouter.get('/:id/thumbnail', async (req: AuthedRequest, res: Response) => {
@@ -370,6 +385,23 @@ mediaRouter.get('/:id/thumbnail', async (req: AuthedRequest, res: Response) => {
   }
   if (!asset.thumbnailStorageKey) {
     res.status(404).json({ error: 'Thumbnail not generated yet' });
+    return;
+  }
+  if (typeof asset.thumbnailCloudBytes === 'number') {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+      const objects = getPrivateDerivativeStorage('thumbnails');
+      if (!objects) throw new Error('Cloud thumbnail storage unavailable');
+      const { stream, size } = await objects.open(asset.thumbnailStorageKey, controller.signal);
+      res.once('close', () => stream.destroy());
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Content-Length', size);
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      stream.on('error', (error) => res.destroy(error)).pipe(res);
+    } catch {
+      if (!controller.signal.aborted) res.status(503).json({ error: 'Thumbnail storage unavailable' });
+    }
     return;
   }
   const filePath = storage.resolveSafePath(asset.thumbnailStorageKey);
@@ -397,6 +429,35 @@ mediaRouter.get('/:id/transcript', async (req: AuthedRequest, res: Response) => 
   res.json({ transcript });
 });
 
+mediaRouter.patch('/:id/transcript', async (req: AuthedRequest, res: Response, next) => {
+  try {
+    const id = String(req.params.id);
+    const input = z.object({
+      segmentId: z.string().min(1).max(120),
+      text: z.string().trim().min(1).max(500),
+      revision: z.number().int().nonnegative(),
+    }).strict().safeParse(req.body);
+    if (!isValidObjectId(id) || !input.success) {
+      res.status(400).json({ error: 'Invalid transcript edit' });
+      return;
+    }
+    const { segmentId, text, revision } = input.data;
+    const transcript = await TranscriptModel.findOneAndUpdate({
+      mediaAssetId: id, ownerId: req.user!.id, provider: { $ne: 'speech_activity_fallback' },
+      __v: revision, 'segments.id': segmentId,
+    }, {
+      $set: { 'segments.$.text': text, 'segments.$.words': [], manuallyEdited: true },
+      $inc: { __v: 1 },
+    }, { new: true }).lean();
+    if (!transcript) {
+      const owned = await TranscriptModel.exists({ mediaAssetId: id, ownerId: req.user!.id });
+      res.status(owned ? 409 : 404).json({ error: owned ? 'Transcript changed or cannot be edited. Reload it before saving.' : 'Transcript unavailable' });
+      return;
+    }
+    res.json({ transcript });
+  } catch (error) { next(error); }
+});
+
 mediaRouter.delete('/:id', async (req: AuthedRequest, res: Response) => {
   const id = String(req.params.id);
   if (!isValidObjectId(id)) {
@@ -410,6 +471,30 @@ mediaRouter.delete('/:id', async (req: AuthedRequest, res: Response) => {
   }
   if (String(asset.ownerId) !== req.user!.id && req.user!.role !== 'admin') {
     res.status(403).json({ error: 'Access denied' });
+    return;
+  }
+  if (asset.sourceStorageBackend === 's3') {
+    try {
+      const objects = getPrivateSourceStorage(asset.storageKey);
+      if (!objects) throw new Error('Cloud source storage is unavailable');
+      await objects.remove(asset.storageKey);
+    } catch {
+      res.status(503).json({ error: 'Cloud source could not be deleted' });
+      return;
+    }
+  }
+  try {
+    for (const [kind, key, bytes] of [
+      ['proxies', asset.proxyStorageKey, asset.proxyCloudBytes],
+      ['thumbnails', asset.thumbnailStorageKey, asset.thumbnailCloudBytes],
+    ] as const) {
+      if (!key || typeof bytes !== 'number') continue;
+      const objects = getPrivateDerivativeStorage(kind);
+      if (!objects) throw new Error('Cloud derivative storage unavailable');
+      await objects.remove(key);
+    }
+  } catch {
+    res.status(503).json({ error: 'Cloud derivatives could not be deleted' });
     return;
   }
   await storage.deleteKey(asset.storageKey);

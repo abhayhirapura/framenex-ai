@@ -62,10 +62,15 @@ const ProjectSchema = new Schema(
     thumbnailMediaId: { type: Schema.Types.ObjectId, ref: 'MediaAsset', default: null },
     activeVersionNumber: { type: Number, default: 1 },
     timeline: { type: Schema.Types.Mixed, required: true },
+    reviewPlayback: { type: Schema.Types.Mixed, default: null, select: false },
+    reviewerIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    editorIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    editWorkflow: { type: Schema.Types.Mixed, select: false },
   },
   { timestamps: true, optimisticConcurrency: true }
 );
 ProjectSchema.index({ ownerId: 1, trashedAt: 1, updatedAt: -1 });
+ProjectSchema.index({ editorIds: 1, trashedAt: 1 });
 
 const MediaAssetSchema = new Schema(
   {
@@ -74,8 +79,11 @@ const MediaAssetSchema = new Schema(
     projectId: { type: Schema.Types.ObjectId, ref: 'Project', default: null, index: true },
     originalFilename: { type: String, required: true },
     storageKey: { type: String, required: true },
+    sourceStorageBackend: { type: String, enum: ['local', 's3'], default: 'local' },
     proxyStorageKey: { type: String, default: null },
     thumbnailStorageKey: { type: String, default: null },
+    proxyCloudBytes: { type: Number, default: null },
+    thumbnailCloudBytes: { type: Number, default: null },
     kind: { type: String, enum: ['video', 'audio', 'image', 'font', 'lut'], required: true },
     mimeType: { type: String, required: true },
     sizeBytes: { type: Number, required: true },
@@ -83,6 +91,7 @@ const MediaAssetSchema = new Schema(
     license: {
       source: { type: String, default: 'user_upload' },
       attribution: { type: String, default: '' },
+      sourceUrl: { type: String, default: '' },
       commercialUseAllowed: { type: Boolean, default: true },
     },
     metadata: {
@@ -101,6 +110,9 @@ const MediaAssetSchema = new Schema(
       status: { type: String, enum: ['pending', 'processing', 'ready', 'failed'], default: 'pending' },
       silences: { type: [Schema.Types.Mixed], default: [] },
       scenes: { type: [Schema.Types.Mixed], default: [] },
+      visualSamples: { type: [Schema.Types.Mixed], default: [] },
+      visualLabels: { type: [Schema.Types.Mixed], default: [] },
+      visualLabelStatus: { type: String, default: 'not_configured' },
     },
     status: { type: String, enum: ['uploading', 'processing', 'ready', 'failed'], default: 'processing' },
     errorMessage: { type: String, default: null },
@@ -115,6 +127,7 @@ const TranscriptSchema = new Schema(
     language: { type: String, default: 'auto' },
     provider: { type: String, default: 'speech_activity_fallback' },
     segments: { type: [Schema.Types.Mixed], default: [] },
+    manuallyEdited: { type: Boolean, default: false },
   },
   { timestamps: true }
 );
@@ -128,6 +141,9 @@ const TimelineVersionSchema = new Schema(
     source: { type: String, enum: ['manual', 'ai', 'autosave', 'restore', 'initial'], default: 'manual' },
     operationSummary: { type: String, default: '' },
     timelineSnapshot: { type: Schema.Types.Mixed, required: true },
+    aiUndoSnapshot: { type: Schema.Types.Mixed, select: false },
+    aiUndoTool: { type: String },
+    aiAppliedRevision: { type: Number },
   },
   { timestamps: true }
 );
@@ -175,6 +191,7 @@ const RenderOutputSchema = new Schema(
     resolution: { type: String, default: '1080p' },
     aspectRatio: { type: String, default: '16:9' },
     storageKey: { type: String, required: true },
+    storageBackend: { type: String, enum: ['local', 's3'], default: 'local' },
     sizeBytes: { type: Number, default: 0 },
     durationMs: { type: Number, default: 0 },
     encoderUsed: { type: String, default: '' },
@@ -207,6 +224,15 @@ const AuditLogSchema = new Schema(
   { timestamps: true }
 );
 
+const ProjectReviewSchema = new Schema({
+  projectId: { type: Schema.Types.ObjectId, ref: 'Project', required: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  tick: { type: Number, required: true },
+  text: { type: String, required: true, maxlength: 1000 },
+  resolved: { type: Boolean, default: false },
+}, { timestamps: true });
+ProjectReviewSchema.index({ projectId: 1, createdAt: -1 });
+
 const NotificationSchema = new Schema(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -217,6 +243,13 @@ const NotificationSchema = new Schema(
   },
   { timestamps: true }
 );
+
+const AIRequestBudgetSchema = new Schema({
+  _id: { type: String, required: true },
+  used: { type: Number, required: true },
+  expiresAt: { type: Date, required: true, expires: 0 },
+});
+export const AIRequestBudgetModel = mongoose.models.AIRequestBudget || mongoose.model('AIRequestBudget', AIRequestBudgetSchema);
 
 export const UserModel = mongoose.models.User || mongoose.model('User', UserSchema);
 export const WorkspaceModel = mongoose.models.Workspace || mongoose.model('Workspace', WorkspaceSchema);
@@ -229,6 +262,7 @@ export const ProcessingJobModel = mongoose.models.ProcessingJob || mongoose.mode
 export const RenderOutputModel = mongoose.models.RenderOutput || mongoose.model('RenderOutput', RenderOutputSchema);
 export const BrandKitModel = mongoose.models.BrandKit || mongoose.model('BrandKit', BrandKitSchema);
 export const AuditLogModel = mongoose.models.AuditLog || mongoose.model('AuditLog', AuditLogSchema);
+export const ProjectReviewModel = mongoose.models.ProjectReview || mongoose.model('ProjectReview', ProjectReviewSchema);
 export const NotificationModel = mongoose.models.Notification || mongoose.model('Notification', NotificationSchema);
 
 export async function connectDatabase(uri: string): Promise<void> {

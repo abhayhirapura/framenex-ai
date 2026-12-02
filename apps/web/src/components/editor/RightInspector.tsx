@@ -25,10 +25,18 @@ import {
 } from '@framenex/shared';
 import { requestMediaUrl } from '@/lib/api';
 
+import { PositionKeyframes } from './PositionKeyframes';
+import { SourceTiming } from './SourceTiming';
+import { MotionTrack } from './MotionTrack';
+import { ThumbnailStudio } from './ThumbnailStudio';
+
 interface RightInspectorProps {
   projectId: string;
+  revision: number;
   timeline: TimelineDocument;
   selectedClip: TimelineClip | null;
+  thumbnailSuggestions: number[];
+  playheadTicks: number;
   aiMode: 'suggest' | 'review' | 'autopilot';
   onAiModeChange: (m: 'suggest' | 'review' | 'autopilot') => void;
   aiMessages: Array<{
@@ -43,10 +51,13 @@ interface RightInspectorProps {
     fallbackReason?: string;
   }>;
   aiBusy: boolean;
-  onSendAiInstruction: (instruction: string) => void;
+  onSendAiInstruction: (instruction: string, background: boolean) => void;
+  queuedEdit: { status: string; progress: number; stage: string; errorMessage?: string } | null;
+  onCancelQueuedEdit: () => void;
+  onPreviewReviewedPlan: (plan: unknown, plannedRevision?: number) => void;
   onApplyReviewedPlan: (plan: any, plannedRevision?: number, messageId?: string) => void;
   onApplyOp: (op: TimelineOperation, saveVersion?: boolean, label?: string) => void;
-  onGenerateShorts: () => void;
+  onGenerateShorts: (topic: string) => void;
   shortsBusy: boolean;
   generatedShorts: Array<{ project: { _id: string; title: string }; heuristicScoreNote: string }>;
   activeJob: { _id: string; status: string; progress: number; stage: string; errorMessage?: string | null } | null;
@@ -61,7 +72,7 @@ interface RightInspectorProps {
     qaReport?: { passed: boolean; checks: Array<{ name: string; passed: boolean; message: string }> };
     createdAt: string;
   }>;
-  onStartExport: (opts: { format: string; resolution: string; preset: string; burnCaptions: boolean }) => void;
+  onStartExport: (opts: { format: string; resolution: string; preset: string; burnCaptions: boolean; clipId?: string }) => void;
   onCancelJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
 }
@@ -93,10 +104,13 @@ function MediaDownload({ path, className, children }: { path: string; className:
 export function RightInspector(props: RightInspectorProps) {
   const [tab, setTab] = useState<'ai' | 'inspector' | 'captions' | 'export'>('ai');
   const [promptInput, setPromptInput] = useState('');
+  const [shortsTopic, setShortsTopic] = useState('');
+  const [backgroundEdits, setBackgroundEdits] = useState(false);
   const [exportFormat, setExportFormat] = useState('mp4');
   const [exportResolution, setExportResolution] = useState('720p');
   const [exportPreset, setExportPreset] = useState('youtube');
   const [burnCaptions, setBurnCaptions] = useState(true);
+  const [selectedClipOnly, setSelectedClipOnly] = useState(false);
 
   const captionClips = props.timeline.clips
     .filter((c) => c.kind === 'caption')
@@ -168,7 +182,7 @@ export function RightInspector(props: RightInspectorProps) {
                 <button
                   key={q}
                   type="button"
-                  onClick={() => props.onSendAiInstruction(q)}
+                  onClick={() => props.onSendAiInstruction(q, backgroundEdits)}
                   disabled={props.aiBusy}
                   className="text-left rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
@@ -206,7 +220,11 @@ export function RightInspector(props: RightInspectorProps) {
                     </p>
                   )}
                   {m.plan && !m.applied && (
+                    <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" disabled={props.aiBusy} className="text-[var(--cyan)] underline"
+                      onClick={() => props.onPreviewReviewedPlan(m.plan, m.plannedRevision)}>Preview plan</button>
                     <button
+                      disabled={props.aiBusy}
                       type="button"
                       onClick={() => props.onApplyReviewedPlan(m.plan, m.plannedRevision, m.id)}
                       className="mt-1 inline-flex items-center gap-1 rounded bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
@@ -214,6 +232,7 @@ export function RightInspector(props: RightInspectorProps) {
                       <CheckCircle2 className="h-3 w-3" />
                       Apply Plan to Timeline
                     </button>
+                    </div>
                   )}
                 </div>
               ))}
@@ -229,36 +248,51 @@ export function RightInspector(props: RightInspectorProps) {
                 <button
                   type="button"
                   disabled={props.shortsBusy}
-                  onClick={props.onGenerateShorts}
+                  onClick={() => props.onGenerateShorts(shortsTopic.trim())}
                   className="rounded bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-hover)] hover:bg-[var(--accent)] hover:text-white cursor-pointer"
                 >
                   {props.shortsBusy ? 'Extracting...' : 'Generate 9:16 Shorts'}
                 </button>
               </div>
+              <label className="block text-xs">
+                <span className="text-[var(--text-muted)]">Topic to prioritize (optional)</span>
+                <input value={shortsTopic} onChange={(event) => setShortsTopic(event.target.value)} maxLength={160}
+                  className="mt-1 w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5" />
+              </label>
               {props.generatedShorts.length > 0 && (
                 <div className="space-y-1 pt-1 border-t border-[var(--border-subtle)]">
                   {props.generatedShorts.map((s) => (
-                    <Link
-                      key={s.project._id}
-                      href={`/editor/${s.project._id}`}
-                      className="block truncate text-[11px] text-[var(--cyan)] hover:underline"
-                    >
-                      Open {s.project.title} →
-                    </Link>
+                    <div key={s.project._id}>
+                      <Link href={`/editor/${s.project._id}`}
+                        className="block truncate text-[11px] text-[var(--cyan)] hover:underline">
+                        Open {s.project.title} →
+                      </Link>
+                      <p className="text-[10px] text-[var(--text-muted)]">{s.heuristicScoreNote}</p>
+                    </div>
                   ))}
-                  <p className="text-[10px] text-[var(--text-muted)]">
-                    {props.generatedShorts[0].heuristicScoreNote}
-                  </p>
                 </div>
               )}
             </div>
 
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={backgroundEdits} onChange={(event) => setBackgroundEdits(event.target.checked)} />
+              Run in background using saved analysis
+            </label>
+            {props.queuedEdit && (
+              <div className="space-y-1 text-xs">
+                <p role="status">{props.queuedEdit.stage} · {props.queuedEdit.progress}%</p>
+                {props.queuedEdit.errorMessage && <p role="alert">{props.queuedEdit.errorMessage}</p>}
+                {['queued', 'active'].includes(props.queuedEdit.status) && (
+                  <button type="button" className="underline" onClick={props.onCancelQueuedEdit}>Cancel background edit</button>
+                )}
+              </div>
+            )}
             {/* Chat Input */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!promptInput.trim() || props.aiBusy) return;
-                props.onSendAiInstruction(promptInput.trim());
+                props.onSendAiInstruction(promptInput.trim(), backgroundEdits);
                 setPromptInput('');
               }}
               className="flex gap-1.5"
@@ -355,6 +389,131 @@ export function RightInspector(props: RightInspectorProps) {
                   />
                 </div>
 
+                <SourceTiming key={props.selectedClip.id} clip={props.selectedClip} timeline={props.timeline}
+                  playheadTicks={props.playheadTicks} projectId={props.projectId} revision={props.revision} onApply={props.onApplyOp} />
+                {['video', 'image'].includes(props.selectedClip.kind) && props.selectedClip.mediaAssetId && !props.selectedClip.reversed && (
+                  <ThumbnailStudio key={`thumbnail-${props.selectedClip.id}`} clip={props.selectedClip} projectId={props.projectId}
+                    revision={props.revision} playheadTicks={props.playheadTicks} suggestedOffsets={props.thumbnailSuggestions} />
+                )}
+                <MotionTrack key={`motion-${props.selectedClip.id}`} clip={props.selectedClip} projectId={props.projectId}
+                  revision={props.revision} playheadTicks={props.playheadTicks} timeline={props.timeline} onApply={props.onApplyOp} />
+                {['video', 'image', 'procedural'].includes(props.selectedClip.kind) && (
+                  <>
+                    <div className="grid grid-cols-2 gap-2 border-t border-[var(--border-subtle)] pt-3">
+                      {(['scale', 'rotation', 'opacity'] as const).map((property) => {
+                        const clip = props.selectedClip!;
+                        const value = clip.transform[property];
+                        const limits = property === 'scale' ? { min: 0.05, max: 10, step: 0.05 } :
+                          property === 'opacity' ? { min: 0, max: 1, step: 0.05 } : { min: -360, max: 360, step: 1 };
+                        return <label key={property} className="capitalize">{property.replace('Gain', ' gain')}
+                          <input type="number" {...limits} defaultValue={value} key={`${clip.id}-${property}-${value}`}
+                            onBlur={(event) => {
+                              const next = event.target.valueAsNumber;
+                              if (!event.target.validity.valid || !Number.isFinite(next) || next === value) return;
+                              props.onApplyOp({ type: 'UPDATE_CLIP_TRANSFORM', clipId: clip.id, transform: { [property]: next } },
+                                true, 'Change clip transform');
+                            }} className="block w-full rounded bg-[var(--bg-canvas)] p-1" />
+                        </label>;
+                      })}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['in', 'out'] as const).map((edge) => {
+                        const clip = props.selectedClip!;
+                        const transition = edge === 'in' ? clip.transitionIn : clip.transitionOut;
+                        return <label key={edge}>Fade {edge}
+                          <select value={transition.type} onChange={(event) => {
+                            const type = event.target.value;
+                            if (type !== 'none' && type !== 'crossfade' && type !== 'fade_black' && type !== 'slide_up' && type !== 'wipe_left') return;
+                            props.onApplyOp({ type: 'ADD_TRANSITION', clipId: clip.id, edge,
+                              transition: { type, durationTicks: type === 'none' ? 0 : transition.durationTicks || 12000 } },
+                              true, 'Change clip transition');
+                          }} className="block w-full rounded bg-[var(--bg-canvas)] p-1">
+                            <option value="none">None</option>
+                            <option value="crossfade">Crossfade over lower layers</option>
+                            <option value="fade_black">Fade black</option>
+                            <option value="slide_up">Slide up</option>
+                            <option value="wipe_left">Wipe left</option>
+                          </select>
+                        </label>;
+                      })}
+                    </div>
+                    <details className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                      <summary className="cursor-pointer font-medium">Color and green-screen key</summary>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(['brightness', 'contrast', 'saturation', 'warmth', 'vignette', 'redGain', 'greenGain', 'blueGain'] as const).map((property) => {
+                          const clip = props.selectedClip!;
+                          const value = clip.colorGrade[property] ?? 1;
+                          const limits = { brightness: [-0.5, 0.5], contrast: [0.2, 2.5], saturation: [0, 3], warmth: [-1, 1], vignette: [0, 1], redGain: [0.5, 1.5], greenGain: [0.5, 1.5], blueGain: [0.5, 1.5] }[property];
+                          return <label key={property} className="capitalize">{property}
+                            <input type="number" min={limits[0]} max={limits[1]} step="any" defaultValue={value}
+                              key={`${clip.id}-${property}-${value}`}
+                              className="block w-full rounded bg-[var(--bg-canvas)] p-1"
+                              onBlur={(event) => {
+                                const next = event.target.valueAsNumber;
+                                if (!event.target.validity.valid || !Number.isFinite(next) || value === next) return;
+                                props.onApplyOp({ type: 'UPDATE_CLIP_COLOR', clipId: clip.id, colorGrade: { [property]: next } },
+                                  true, 'Change color grade');
+                              }} />
+                          </label>;
+                        })}
+                      </div>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={Boolean(props.selectedClip.ellipseMask)} onChange={(event) => props.onApplyOp({
+                          type: 'SET_ELLIPSE_MASK', clipId: props.selectedClip!.id,
+                          settings: event.target.checked ? { x: 0.5, y: 0.5, radiusX: 0.45, radiusY: 0.45, feather: 0.15 } : null,
+                        }, true, 'Change ellipse mask')} />
+                        Ellipse mask
+                      </label>
+                      {props.selectedClip.ellipseMask && <div className="grid grid-cols-2 gap-2">
+                        {(['x', 'y', 'radiusX', 'radiusY', 'feather'] as const).map((key) => {
+                          const clip = props.selectedClip!;
+                          const mask = clip.ellipseMask!;
+                          return <label key={key}>{({ x: 'Center X', y: 'Center Y', radiusX: 'Radius X', radiusY: 'Radius Y', feather: 'Feather' })[key]}
+                            <input type="number" min={key.startsWith('radius') ? 0.05 : 0} max={key === 'feather' ? 0.8 : 1}
+                              step="0.01" key={mask[key]} defaultValue={mask[key]} className="block w-full rounded bg-[var(--bg-canvas)] p-1"
+                              onBlur={(event) => {
+                                const next = event.currentTarget.valueAsNumber;
+                                if (!event.currentTarget.validity.valid || !Number.isFinite(next) || next === mask[key]) return;
+                                props.onApplyOp({ type: 'SET_ELLIPSE_MASK', clipId: clip.id, settings: { ...mask, [key]: next } }, true, 'Adjust ellipse mask');
+                              }} />
+                          </label>;
+                        })}
+                      </div>}
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={Boolean(props.selectedClip.chromaKey)} onChange={(event) => props.onApplyOp({
+                          type: 'SET_CHROMA_KEY', clipId: props.selectedClip!.id,
+                          settings: event.target.checked ? { color: '#00ff00', similarity: 0.2, blend: 0.05 } : null,
+                        }, true, 'Change chroma key')} />
+                        Remove a solid-color background on export
+                      </label>
+                      {props.selectedClip.chromaKey && (['color', 'similarity', 'blend'] as const).map((property) => {
+                        const clip = props.selectedClip!;
+                        const settings = clip.chromaKey!;
+                        return <label key={property} className="block capitalize">{property}
+                          <input type={property === 'color' ? 'color' : 'number'} step="any"
+                            min={property === 'similarity' ? 0.01 : 0} max={property === 'similarity' ? 0.8 : 0.5}
+                            className="block w-full rounded bg-[var(--bg-canvas)] p-1"
+                            key={`${clip.id}-${property}-${settings[property]}`} defaultValue={settings[property]}
+                            onBlur={(event) => {
+                              const value = property === 'color' ? event.target.value : event.target.valueAsNumber;
+                              if (!event.target.validity.valid || value === settings[property] ||
+                                  (typeof value === 'number' && !Number.isFinite(value))) return;
+                              props.onApplyOp({ type: 'SET_CHROMA_KEY', clipId: clip.id,
+                                settings: { ...settings, [property]: value } }, true, 'Adjust chroma key');
+                            }} />
+                        </label>;
+                      })}
+                    </details>
+                    <PositionKeyframes key={props.selectedClip.id} clip={props.selectedClip}
+                      playheadTicks={props.playheadTicks} onApply={props.onApplyOp} />
+                  </>
+                )}
+
+                {['audio', 'video'].includes(props.selectedClip.kind) && (
+                  <PositionKeyframes key={`volume-${props.selectedClip.id}`} clip={props.selectedClip} audioOnly
+                    playheadTicks={props.playheadTicks} onApply={props.onApplyOp} />
+                )}
+
                 {/* Audio */}
                 <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
                   <div className="flex justify-between">
@@ -376,6 +535,24 @@ export function RightInspector(props: RightInspectorProps) {
                     }
                     className="w-full accent-[var(--accent)]"
                   />
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['fadeInTicks', 'fadeOutTicks', 'pan'] as const).map((property) => {
+                      const clip = props.selectedClip!;
+                      const pan = property === 'pan';
+                      const value = pan ? (clip.audio.pan ?? 0) : ticksToSeconds(clip.audio[property]);
+                      return <label key={property}>{pan ? 'Pan (export)' : property === 'fadeInTicks' ? 'Fade in (s)' : 'Fade out (s)'}
+                        <input type="number" min={pan ? -1 : 0} max={pan ? 1 : ticksToSeconds(clip.durationTicks)} step="any"
+                          defaultValue={value} key={`${clip.id}-${property}-${value}`}
+                          className="block w-full rounded bg-[var(--bg-canvas)] p-1"
+                          onBlur={(event) => {
+                            const next = event.target.valueAsNumber;
+                            if (!event.target.validity.valid || !Number.isFinite(next) || next === value) return;
+                            props.onApplyOp({ type: 'UPDATE_CLIP_AUDIO', clipId: clip.id,
+                              audio: { [property]: pan ? next : Math.round(next * TICKS_PER_SECOND) } }, true, 'Change audio mix');
+                          }} />
+                      </label>;
+                    })}
+                  </div>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -388,7 +565,7 @@ export function RightInspector(props: RightInspectorProps) {
                         })
                       }
                     />
-                    <span>FFmpeg Noise Reduction (afftdn)</span>
+                    <span>Noise reduction on export</span>
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
@@ -451,6 +628,32 @@ export function RightInspector(props: RightInspectorProps) {
                       }
                       className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
                     />
+                    <label className="block">Text animation
+                      <select value={props.selectedClip.textOverlay.animation} onChange={(event) => {
+                        const animation = event.target.value;
+                        if (animation !== 'none' && animation !== 'fade' && animation !== 'pop' && animation !== 'karaoke') return;
+                        props.onApplyOp({ type: 'UPDATE_CLIP_TEXT', clipId: props.selectedClip!.id, textOverlay: { animation } },
+                          true, 'Change text animation');
+                      }} className="block w-full rounded bg-[var(--bg-canvas)] p-1">
+                        <option value="none">None</option>
+                        <option value="fade">Fade</option>
+                        <option value="pop">Pop</option>
+                        {(props.selectedClip.textOverlay.wordTimings?.length || props.selectedClip.textOverlay.animation === 'karaoke') &&
+                          <option value="karaoke" disabled={!props.selectedClip.textOverlay.wordTimings?.length}>Karaoke</option>}
+                      </select>
+                    </label>
+                    {props.selectedClip.kind === 'caption' && <label className="block">Caption emphasis
+                      <select value={props.timeline.captionStyle.mode} onChange={(event) => {
+                        const mode = event.target.value;
+                        if (mode !== 'sentence' && mode !== 'word_highlight' && mode !== 'karaoke') return;
+                        props.onApplyOp({ type: 'UPDATE_CAPTION_STYLE', captionStyle: { mode } }, true, 'Change caption emphasis');
+                      }} className="block w-full rounded bg-[var(--bg-canvas)] p-1">
+                        <option value="sentence">Sentence</option>
+                        <option value="word_highlight">Current word</option>
+                        <option value="karaoke">Progressive karaoke</option>
+                      </select>
+                      <span className="text-[var(--text-muted)]">Word effects use source transcript timings.</span>
+                    </label>}
                   </div>
                 )}
               </>
@@ -565,6 +768,8 @@ export function RightInspector(props: RightInspectorProps) {
                     <option value="gif">GIF</option>
                     <option value="srt">SRT Subtitles</option>
                     <option value="vtt">VTT Subtitles</option>
+                    <option value="ass">ASS Styled Subtitles</option>
+                    <option value="otio">OpenTimelineIO (media cuts)</option>
                     <option value="json">Timeline JSON</option>
                   </select>
                 </div>
@@ -604,6 +809,15 @@ export function RightInspector(props: RightInspectorProps) {
                 />
                 <span>Burn-in captions & text overlays</span>
               </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={props.timeline.duckMusic ?? false} onChange={(event) =>
+                  props.onApplyOp({ type: 'SET_SEQUENCE_SETTINGS', duckMusic: event.target.checked }, true, 'Change music ducking')} />
+                Duck music under dialogue on export
+              </label>
+              {props.selectedClip && <label className="flex items-center gap-2">
+                <input type="checkbox" checked={selectedClipOnly} onChange={(e) => setSelectedClipOnly(e.target.checked)} />
+                Export selected clip only
+              </label>}
               <button
                 type="button"
                 onClick={() =>
@@ -612,6 +826,7 @@ export function RightInspector(props: RightInspectorProps) {
                     resolution: exportResolution,
                     preset: exportPreset,
                     burnCaptions,
+                    clipId: selectedClipOnly ? props.selectedClip?.id : undefined,
                   })
                 }
                 disabled={props.activeJob?.status === 'active' || props.activeJob?.status === 'queued'}

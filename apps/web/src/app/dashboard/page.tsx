@@ -124,11 +124,18 @@ export default function DashboardPage() {
     }
   }
 
+  const [timelineFile, setTimelineFile] = useState<File | null>(null);
+
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault();
     if (!newTitle.trim()) return;
     setCreating(true);
     try {
+      if (timelineFile && timelineFile.size > 3_500_000) throw new Error('Timeline JSON exceeds the 3.5 MB import limit');
+      const timeline = timelineFile ? JSON.parse(await timelineFile.text()) : undefined;
+      if (timelineFile && (!timeline || typeof timeline !== 'object' || Array.isArray(timeline))) {
+        throw new Error('Choose a FrameNex timeline JSON file');
+      }
       const res = await apiFetch<{ project: ProjectItem }>('/api/projects', {
         method: 'POST',
         body: JSON.stringify({
@@ -136,6 +143,7 @@ export default function DashboardPage() {
           mode: newMode,
           aspectRatio: newAspect,
           folder: newFolder,
+          timeline,
         }),
       });
       dialogRef.current?.close();
@@ -327,7 +335,31 @@ export default function DashboardPage() {
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3 md:hidden">
+          <select
+            aria-label="Dashboard section"
+            value={view}
+            onChange={(event) => setView(event.currentTarget.value as typeof view)}
+            className="min-h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 text-sm text-[var(--text-primary)]"
+          >
+            <option value="projects">Projects</option>
+            <option value="brand-kits">Brand Kits</option>
+            <option value="trash">Trash</option>
+            <option value="settings">AI Memory &amp; Settings</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => {
+              setStoredToken(null);
+              router.push('/');
+            }}
+            className="min-h-10 rounded-lg px-3 text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+          >
+            Sign out
+          </button>
+        </div>
+
+        <main className="flex-1 px-4 py-6 sm:px-6 max-w-7xl w-full mx-auto space-y-8">
           {error && (
             <div role="alert" className="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger)]/10 p-3 text-sm text-[var(--danger)]">
               {error}
@@ -642,6 +674,12 @@ export default function DashboardPage() {
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm"
             />
           </div>
+          <label className="block text-xs">
+            Import FrameNex timeline (optional)
+            <input type="file" accept=".json,application/json" className="mt-1 block w-full"
+              onChange={(event) => setTimelineFile(event.target.files?.[0] ?? null)} />
+            {timelineFile && <span className="block">Uses the timeline’s canvas and media already in your workspace.</span>}
+          </label>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="proj-aspect" className="block text-xs font-medium mb-1">Aspect Ratio</label>
