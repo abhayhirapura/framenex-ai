@@ -35,3 +35,11 @@ The web image reads `NEXT_PUBLIC_API_URL` as a build argument. Set it to the bro
 Compose starts the API and worker in production mode and requires a strong, unique `JWT_SECRET` in the root `.env`. Images install dependencies from the committed lockfile. All published ports bind to loopback. Put a TLS reverse proxy in front of the web and API ports for public access, and forward WebSocket upgrades to the API. Set `CORS_ORIGIN` to the public web origin and `NEXT_PUBLIC_API_URL` to the public HTTPS API origin before building. Preserve and back up the MongoDB and media volumes.
 
 Container configuration has been statically checked. Container startup, proxy configuration and public HTTPS require a deployment environment.
+
+### Free-tier pilot
+
+The best fit identified for the current stack is one OCI Always Free Ampere A1 VM running Compose, subject to home-region capacity. OCI currently lists 1,500 OCPU-hours and 9,000 GB-hours per month on A1, equivalent to 2 OCPUs and 12 GB of RAM for a free tenancy. Boot and data volumes share a 200 GB Always Free block-volume allowance. Idle instances can be reclaimed. Keep resource selections within the Always Free limits and retain backups independent of the VM. [OCI Always Free limits](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
+
+Use one worker slot initially (`WORKER_CONCURRENCY=1`), a modest upload cap, and local persistent storage. Size the pilot for short clips and low concurrency. Set `NODE_ENV=production` through Compose, generate the JWT secret on the host, and configure the HTTPS frontend and API origins before building. Allow public traffic to reach only the HTTPS reverse proxy. Configure its request size and timeouts to match the upload policy, and enable WebSocket upgrades. Verify startup, cross-account access, byte ranges, uploads, worker exports and browser editor persistence on the target before inviting users. Validate arm64 image startup and FFmpeg codec support on the target host.
+
+Render's free web services use ephemeral storage and sleep after inactivity, so they are unsuitable for the full current stack's persistent media and continuously available job processing. [Render free service limits](https://render.com/docs/free)

@@ -3,6 +3,11 @@ import { expect, test } from '@playwright/test';
 
 test('register, create a project, and persist a timeline edit', async ({ page }) => {
   const base = process.env.WEB_URL ?? 'http://localhost:3000';
+  const screenshots = process.env.FRAMENEX_SCREENSHOT_DIR;
+  if (screenshots) {
+    await page.goto(base);
+    await page.screenshot({ path: screenshots + '/home.png', animations: 'disabled' });
+  }
   await page.goto(base + '/auth?mode=register');
   await page.getByLabel('Full name').fill('Browser Acceptance');
   await page.getByLabel('Email address', { exact: true }).fill(`browser-${randomUUID()}@example.test`);
@@ -30,4 +35,5 @@ test('register, create a project, and persist a timeline edit', async ({ page })
   expect((await saved).ok()).toBe(true);
   await page.reload();
   await expect(page.getByText('Your Title Here', { exact: true }).first()).toBeVisible();
+  if (screenshots) await page.screenshot({ path: screenshots + '/editor.png', animations: 'disabled' });
 });
