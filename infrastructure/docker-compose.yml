@@ -1,60 +1,101 @@
 services:
   mongodb:
+    restart: unless-stopped
     image: mongo:7
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok || quit(1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     volumes:
       - mongo_data:/data/db
 
   redis:
+    restart: unless-stopped
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - redis_data:/data
 
   api:
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: infrastructure/Dockerfile.api
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     env_file:
       - ../.env
     environment:
+      - HOST=0.0.0.0
+      - PORT=4000
+      - NODE_ENV=production
+      - FFMPEG_PATH=/usr/bin/ffmpeg
+      - FFPROBE_PATH=/usr/bin/ffprobe
+      - LOCAL_STORAGE_PATH=/app/storage
       - MONGODB_URI=mongodb://mongodb:27017/framenex_ai
       - REDIS_URL=redis://redis:6379
     depends_on:
-      - mongodb
-      - redis
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/readyz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     volumes:
       - media_storage:/app/storage
 
   worker:
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 2m
     build:
       context: ..
       dockerfile: infrastructure/Dockerfile.worker
     env_file:
       - ../.env
     environment:
+      - NODE_ENV=production
+      - FFMPEG_PATH=/usr/bin/ffmpeg
+      - FFPROBE_PATH=/usr/bin/ffprobe
+      - LOCAL_STORAGE_PATH=/app/storage
       - MONGODB_URI=mongodb://mongodb:27017/framenex_ai
       - REDIS_URL=redis://redis:6379
       - VIDEO_ENCODER=libx264
     depends_on:
-      - mongodb
-      - redis
+      mongodb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
       - media_storage:/app/storage
 
   web:
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: infrastructure/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000}
     ports:
-      - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:4000
+      - "127.0.0.1:3000:3000"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   mongo_data:
+  redis_data:
   media_storage:

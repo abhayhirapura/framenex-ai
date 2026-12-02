@@ -1,12 +1,9 @@
 FROM node:22-alpine
 WORKDIR /app
-RUN apk add --no-cache ffmpeg
-COPY package.json tsconfig.base.json ./
+RUN apk add --no-cache ffmpeg espeak-ng
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages ./packages
-COPY apps/api/package.json ./apps/api/package.json
-COPY apps/api/tsconfig.json ./apps/api/tsconfig.json
-COPY apps/api/src ./apps/api/src
-COPY apps/worker ./apps/worker
-RUN npm install --workspace=@framenex/worker --include-workspace-root
+COPY apps ./apps
+RUN npm ci --include=dev
 RUN npm run build:packages && npm run build --workspace=@framenex/api && npm run build --workspace=@framenex/worker
-CMD ["npm", "run", "start", "--workspace=@framenex/worker"]
+CMD ["node", "apps/worker/dist/index.js"]
