@@ -1,5 +1,9 @@
 # FrameNex AI
 
+[Editor screenshots](#screenshots) · [Architecture](#architecture) · [Run locally](#local-setup)
+
+For a local evaluation, clone `https://github.com/abhayhirapura/framenex-ai.git`, enter `framenex-ai`, and follow the setup below. The screenshots show the landing page and timeline editor.
+
 FrameNex AI is a self-hosted video creation and non-destructive editing application. It combines a browser timeline, configurable AI-assisted editing, and queued FFmpeg processing in a TypeScript monorepo.
 
 ## Screenshots
