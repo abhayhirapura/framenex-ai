@@ -200,6 +200,12 @@ async function startWorkers() {
 
         asset.status = 'ready';
         await asset.save();
+        if (asset.projectId && asset.thumbnailStorageKey) {
+          await ProjectModel.updateOne(
+            { _id: asset.projectId, ownerId: userId, thumbnailMediaId: null },
+            { $set: { thumbnailMediaId: asset._id } },
+          );
+        }
         unpublished.length = 0;
         await Promise.allSettled(priorDerivatives.map(async ({ kind, key, size }) => {
           const current = kind === 'proxies' ? asset.proxyStorageKey : asset.thumbnailStorageKey;

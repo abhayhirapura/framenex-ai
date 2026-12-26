@@ -7,6 +7,7 @@ import { requestMediaGrant } from './api';
 function mediaQuery(path: string) {
   return queryOptions({
     queryKey: ['signed-media', path],
+    enabled: Boolean(path),
     queryFn: ({ signal }) => requestMediaGrant(path, signal),
     staleTime: (query) => query.state.data?.refreshAfterMs ?? 0,
     refetchInterval: (query) => query.state.data?.refreshAfterMs ?? false,
