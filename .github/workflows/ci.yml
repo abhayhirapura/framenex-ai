@@ -36,6 +36,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Build monorepo
+        env:
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:4000
         run: npm run build
       - name: Test AI engine
         run: npm run test --workspace=@framenex/ai-engine
