@@ -13,19 +13,22 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Public hostname DNS resolution checked; endpoint currently times out
 - [x] PR #1 production hardening merged into `main`
 - [x] PR #3 dashboard thumbnails and CI reliability fixes merged into `main`
+- [x] PR #5 mobile landing-header polish, dashboard rename, and fullscreen preview merged into `main`
 - [x] Browser acceptance workflow passes against the live CI stack
 - [x] Live API, worker, render, upload, AI, and isolation acceptance passes in CI
+- [x] Playwright visual audit captured desktop/mobile landing, auth, legal, dashboard, and editor routes
+- [x] Visual audit found and fixed narrow mobile landing-header wrapping
 
 ## In progress
 
-- [ ] Browser-driven responsive UI review beyond the existing acceptance flow
-- [ ] Resolve or explicitly document the optional local `libass` test dependency
+- [ ] Complete visual review of authenticated dashboard/editor with live data
+- [x] Explicitly document the optional local `libass` test dependency
 - [ ] Add verified automatic deployment workflow for an authorized Azure target
 
 ## Remaining product acceptance
 
 - [x] Exercise authenticated upload, editing, AI, persistence, and export against MongoDB/Redis/FFmpeg in CI
-- [ ] Verify every major editor control with Playwright
+- [ ] Verify every major editor control with Playwright (rename and fullscreen covered; remaining controls open)
 - [x] Verify MP4 export, caption processing, signed media, and resumable uploads in CI
 - [ ] Add rollback-capable deployment verification
 - [ ] Confirm live deployment after Azure credentials are refreshed
