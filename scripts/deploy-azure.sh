@@ -34,8 +34,19 @@ fi
 cd \"\$app_dir\"
 FRAMENEX_APP_DIR=\"\$app_dir\" FRAMENEX_RELEASE_REF='$release_ref' FRAMENEX_HEALTH_URL='$health_url' sh infrastructure/deploy-on-vm.sh"
 
-az vm run-command invoke \
+run_output="$(az vm run-command invoke \
   --resource-group "$AZURE_RESOURCE_GROUP" \
   --name "$AZURE_VM_NAME" \
   --command-id RunShellScript \
-  --scripts "$remote_script"
+  --scripts "$remote_script" \
+  --query "value[0].message" \
+  --output tsv)"
+
+printf '%s\n' "$run_output"
+case "$run_output" in
+  *FRAMENEX_DEPLOYMENT_SUCCESS*) ;;
+  *)
+    echo "Azure Run Command completed without the FrameNex success marker; treating deployment as failed." >&2
+    exit 1
+    ;;
+esac
