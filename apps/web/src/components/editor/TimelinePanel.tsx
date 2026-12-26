@@ -125,9 +125,9 @@ export function TimelinePanel({
   };
 
   return (
-    <section className="flex flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] h-[280px] shrink-0 select-none">
+    <section data-testid="editor-timeline" className="flex flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] h-[300px] shrink-0 select-none shadow-[0_-12px_32px_rgba(0,0,0,0.16)]">
       {/* Timeline Action Bar */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-1.5 text-xs">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-3 py-2 text-xs">
         <div className="flex items-center gap-2">
           <button
             type="button"

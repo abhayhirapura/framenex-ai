@@ -129,9 +129,11 @@ export function RightInspector(props: RightInspectorProps) {
   }
 
   return (
-    <aside className="w-72 xl:w-84 shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] flex flex-col min-h-0">
+    <aside data-testid="editor-inspector" className="editor-panel w-80 xl:w-96 shrink-0 border-l border-[var(--border-subtle)] flex flex-col min-h-0">
       {/* Tabs */}
-      <div className="grid grid-cols-4 border-b border-[var(--border-subtle)] text-xs">
+      <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-2 pt-2">
+        <p className="px-2 pb-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-muted)]">Director & inspector</p>
+        <div className="grid grid-cols-4 text-xs">
         {[
           { id: 'ai', label: 'AI Copilot', icon: Bot },
           { id: 'inspector', label: 'Inspector', icon: Sliders },
@@ -152,6 +154,7 @@ export function RightInspector(props: RightInspectorProps) {
             <span className="hidden sm:inline">{t.label}</span>
           </button>
         ))}
+        </div>
       </div>
 
       {/* Tab Body */}
