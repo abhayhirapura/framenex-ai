@@ -37,8 +37,14 @@ jobs:
         run: npm ci
       - name: Build monorepo
         run: npm run build
-      - name: Run unit & media engine tests
-        run: npm run test --workspaces --if-present
+      - name: Test AI engine
+        run: npm run test --workspace=@framenex/ai-engine
+      - name: Test media engine
+        run: npm run test --workspace=@framenex/media-engine
+      - name: Test timeline engine
+        run: npm run test --workspace=@framenex/timeline-engine
+      - name: Test API
+        run: npm run test --workspace=@framenex/api
       - name: Install Chromium for browser acceptance
         run: npx --no-install playwright install --with-deps chromium
       - name: Build local Whisper for spoken acceptance fixtures
