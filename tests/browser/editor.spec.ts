@@ -36,6 +36,7 @@ test('register, create a project, and persist a timeline edit', async ({ page })
   await expect(page.getByText('Browser edit acceptance renamed', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Browser edit acceptance renamed' }).click();
   await expect(page).toHaveURL(/\/editor\/[a-f0-9]{24}$/);
+  await expect(page.getByRole('button', { name: 'Fullscreen preview' })).toBeVisible();
   const saved = page.waitForResponse((response) =>
     response.request().method() === 'POST' && response.url().endsWith('/timeline/ops'));
   await page.getByRole('button', { name: 'Add Text Overlay', exact: true }).click();
