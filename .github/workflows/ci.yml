@@ -36,9 +36,24 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Build monorepo
+        env:
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:4000
         run: npm run build
-      - name: Run unit & media engine tests
-        run: npm run test --workspaces --if-present
+      - name: Test AI engine
+        run: npm run test --workspace=@framenex/ai-engine
+      - name: Test media engine
+        run: npm run test --workspace=@framenex/media-engine
+      - name: Test timeline engine
+        run: npm run test --workspace=@framenex/timeline-engine
+      - name: Test API
+        run: |
+          node --test --test-force-exit apps/api/dist/config/env.test.js
+          node --test --test-force-exit apps/api/dist/middleware/aiBudget.test.js
+          node --test --test-force-exit apps/api/dist/middleware/auth.test.js
+          node --test --test-force-exit apps/api/dist/middleware/byteRange.test.js
+          node --test --test-force-exit apps/api/dist/middleware/signedMedia.test.js
+          node --test --test-force-exit apps/api/dist/storage/privateObjectStorage.test.js
+          node --test --test-force-exit apps/api/dist/storage/uploadSessions.test.js
       - name: Install Chromium for browser acceptance
         run: npx --no-install playwright install --with-deps chromium
       - name: Build local Whisper for spoken acceptance fixtures
@@ -71,7 +86,7 @@ jobs:
           api=$!
           node apps/worker/dist/index.js > "$RUNNER_TEMP/framenex-worker.log" 2>&1 &
           worker=$!
-          (cd apps/web && exec node ../../node_modules/next/dist/bin/next start --hostname 127.0.0.1) > "$RUNNER_TEMP/framenex-web.log" 2>&1 &
+          (cd apps/web && NEXT_PUBLIC_API_URL="$API_URL" exec node ../../node_modules/next/dist/bin/next start --hostname 127.0.0.1) > "$RUNNER_TEMP/framenex-web.log" 2>&1 &
           web=$!
           trap 'kill "$api" "$worker" "$web" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 60); do

@@ -24,6 +24,7 @@ import {
 import { BrandLogo } from '@/components/Logo';
 import { ThemeToggle } from '@/components/ThemeToggle';
 import { apiFetch, getStoredToken, setStoredToken } from '@/lib/api';
+import { useMediaUrl } from '@/lib/useMediaUrls';
 
 interface ProjectItem {
   _id: string;
@@ -36,6 +37,7 @@ interface ProjectItem {
   trashedAt: string | null;
   activeVersionNumber: number;
   updatedAt: string;
+  thumbnailMediaId?: string | null;
   timeline?: { clips?: Array<{ durationTicks?: number }> };
 }
 
@@ -61,6 +63,29 @@ const CREATION_MODES = [
   { id: 'podcast_studio', label: 'Podcast Studio', desc: 'Silence removal & cleanup', icon: Film, ready: true },
   { id: 'product_ad', label: 'Product Ad Studio', desc: 'Promo pacing & text hooks', icon: Palette, ready: true },
 ];
+
+function ProjectThumbnail({ project }: { project: ProjectItem }) {
+  const thumbnailUrl = useMediaUrl(project.thumbnailMediaId ? `/api/media/${project.thumbnailMediaId}/thumbnail` : '');
+
+  if (!project.thumbnailMediaId) {
+    return (
+      <div className="flex aspect-video items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[linear-gradient(135deg,var(--bg-elevated),var(--bg-canvas))] text-[var(--text-muted)]">
+        <Film className="h-7 w-7 opacity-50" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative aspect-video overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-black">
+      {thumbnailUrl ? (
+        <img src={thumbnailUrl} alt="" className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
+      ) : (
+        <div className="h-full w-full animate-pulse-subtle bg-[var(--bg-elevated)]" />
+      )}
+      <span className="absolute bottom-2 left-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">{project.aspectRatio}</span>
+    </div>
+  );
+}
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -486,6 +511,7 @@ export default function DashboardPage() {
                         key={p._id}
                         className="group flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 hover:border-[var(--border-strong)] transition-colors"
                       >
+                        <ProjectThumbnail project={p} />
                         <div>
                           <div className="flex items-start justify-between gap-2">
                             <Link href={`/editor/${p._id}`} className="font-semibold text-sm hover:text-[var(--accent-hover)] line-clamp-1">
