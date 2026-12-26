@@ -24,6 +24,7 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Safe VM deployment transaction with health verification and automatic rollback hooks
 - [x] Live public visual/HTTP audit: landing, auth, legal, livez, readyz, and protected-route redirects verified without console or request failures
 - [x] Azure wrapper corrected to discover existing VM checkout paths instead of assuming `/opt/framenex-ai`
+- [x] Added read-only Azure production topology inspector for existing Docker/artifact deployments
 
 ## In progress
 
@@ -38,4 +39,5 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Verify MP4 export, caption processing, signed media, and resumable uploads in CI
 - [ ] Add rollback-capable deployment verification
 - [ ] Confirm live deployment of latest main after the local Azure deployment command is executed
+- [ ] Identify the actual VM Compose/image/artifact layout from inspector output before first bootstrap
 - [ ] Configure approved Azure/GitHub credentials if automatic push-to-VM deployment is desired (external operator action; no resources created)

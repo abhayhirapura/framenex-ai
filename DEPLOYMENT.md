@@ -46,6 +46,18 @@ Container configuration has been statically checked. Container startup, proxy co
 
 ### Verified release deployment and rollback
 
+### Inspecting an existing VM before first bootstrap
+
+If the VM already serves FrameNex but has no checkout at the default path, run the read-only topology inspector before deploying:
+
+```sh
+cd /Users/arjunsinghrajawat/Documents/Codex/2026-12-26/listen-x20-2/work/framenex-ai
+AZURE_RESOURCE_GROUP=framenex-eastasia-pilot AZURE_VM_NAME=framenex-arm \
+  sh scripts/inspect-azure-production.sh
+```
+
+It reports running container images, Compose project labels and working directories, mount destinations, reverse-proxy configuration paths, systemd services, listeners, and candidate Compose files. It intentionally does not print environment values or secret-file contents. Use the reported Compose project and working directory for the first bootstrap so existing volumes and certificates remain attached to the same production stack.
+
 The repository now includes a conservative VM release transaction:
 
 ```sh
