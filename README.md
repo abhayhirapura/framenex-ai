@@ -40,7 +40,7 @@ MongoDB stores projects and job metadata. Redis backs the job queues. In the sin
 
 ## Local setup
 
-Prerequisites are Node.js 22, npm, MongoDB 7, Redis 7, and FFmpeg/FFprobe. Use an FFmpeg build with `libass` for styled caption export.
+Prerequisites are Node.js 22, npm, MongoDB 7, Redis 7, and FFmpeg/FFprobe. Use an FFmpeg build with `libass` for styled caption export. The stock Homebrew FFmpeg build may omit `libass`; FrameNex detects that capability and still exports plain media, while the optional timed-highlight unit test is skipped. The GitHub CI Ubuntu image installs FFmpeg with the caption filter available.
 
 ```sh
 cp -n .env.example .env
