@@ -25,6 +25,7 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Live public visual/HTTP audit: landing, auth, legal, livez, readyz, and protected-route redirects verified without console or request failures
 - [x] Azure wrapper corrected to discover existing VM checkout paths instead of assuming `/opt/framenex-ai`
 - [x] Added read-only Azure production topology inspector for existing Docker/artifact deployments
+- [x] Azure wrapper now fails locally unless the remote script emits an explicit health-verified success marker
 
 ## In progress
 

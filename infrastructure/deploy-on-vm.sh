@@ -29,4 +29,4 @@ docker compose -f "$compose_file" up -d --build
 FRAMENEX_HEALTH_URL="$health_url" sh infrastructure/framenex-healthcheck.sh
 
 trap - ERR
-echo "FrameNex release $(git rev-parse --short HEAD) deployed and healthy"
+echo "FRAMENEX_DEPLOYMENT_SUCCESS release=$(git rev-parse --short HEAD)"
