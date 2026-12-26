@@ -9,7 +9,7 @@ export function BrandLogo({ href = '/' }: { href?: string }) {
       <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent)] text-white shadow-sm transition-transform group-hover:scale-105">
         <Clapperboard className="h-4 w-4" />
       </span>
-      <span className="text-base font-semibold tracking-tight text-[var(--text-primary)]">
+      <span className="whitespace-nowrap text-base font-semibold tracking-tight text-[var(--text-primary)]">
         FrameNex <span className="text-[var(--accent-hover)]">AI</span>
       </span>
     </Link>

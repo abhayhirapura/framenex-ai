@@ -81,7 +81,7 @@ export default function LandingPage() {
             <ThemeToggle />
             <Link
               href="/auth?mode=login"
-              className="rounded-lg border border-[var(--border-subtle)] px-3.5 py-2 text-sm font-medium text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors"
+              className="hidden rounded-lg border border-[var(--border-subtle)] px-3.5 py-2 text-sm font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)] sm:inline-flex whitespace-nowrap"
             >
               Sign in
             </Link>
