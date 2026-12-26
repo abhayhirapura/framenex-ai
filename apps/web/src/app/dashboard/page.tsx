@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
@@ -98,6 +98,7 @@ export default function DashboardPage() {
   const [view, setView] = useState<'projects' | 'trash' | 'brand-kits' | 'settings'>('projects');
   const [search, setSearch] = useState('');
   const [folderFilter, setFolderFilter] = useState('All');
+  const [sortBy, setSortBy] = useState<'recent' | 'name' | 'favorites'>('recent');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -238,6 +239,16 @@ export default function DashboardPage() {
   }
 
   const usedMb = user ? (user.storageUsedBytes / (1024 * 1024)).toFixed(1) : '0';
+  const sortedProjects = useMemo(() => {
+    return [...projects].sort((a, b) => {
+      if (sortBy === 'name') return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+      if (sortBy === 'favorites') {
+        const favoriteDelta = Number(b.isFavorite) - Number(a.isFavorite);
+        if (favoriteDelta !== 0) return favoriteDelta;
+      }
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+    });
+  }, [projects, sortBy]);
   const quotaGb = user ? (user.storageQuotaBytes / (1024 * 1024 * 1024)).toFixed(1) : '5.0';
 
   return (
@@ -497,6 +508,17 @@ export default function DashboardPage() {
                         {f}
                       </button>
                     ))}
+                    <label className="sr-only" htmlFor="project-sort">Sort projects</label>
+                    <select
+                      id="project-sort"
+                      value={sortBy}
+                      onChange={(event) => setSortBy(event.target.value as typeof sortBy)}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)]"
+                    >
+                      <option value="recent">Recently edited</option>
+                      <option value="favorites">Favorites first</option>
+                      <option value="name">Name A–Z</option>
+                    </select>
                   </div>
                 </div>
 
@@ -525,7 +547,7 @@ export default function DashboardPage() {
                   </div>
                 ) : (
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {projects.map((p) => (
+                    {sortedProjects.map((p) => (
                       <div
                         key={p._id}
                         className="group flex flex-col justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-4 hover:border-[var(--border-strong)] transition-colors"
