@@ -139,6 +139,7 @@ export default function EditorPage() {
   const [generatedShorts, setGeneratedShorts] = useState<any[]>([]);
   const [toast, setToast] = useState<string | null>(null);
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
 
   useEffect(() => {
     const syncFullscreen = () => setIsPreviewFullscreen(document.fullscreenElement === previewStageRef.current);
@@ -184,6 +185,7 @@ export default function EditorPage() {
       setMediaAssets(mediaRes.assets);
       setExportsList(expRes.exports);
       setVersions(verRes.versions);
+      setSaveState('saved');
       if (convRes.conversations?.[0]?.messages) {
         setAiMessages(convRes.conversations[0].messages);
       }
@@ -293,6 +295,7 @@ export default function EditorPage() {
       if (!timeline) return;
       if (manualEditPending.current) { showToast('Wait for the current edit to finish saving.'); return; }
       manualEditPending.current = true;
+      setSaveState('saving');
       const operations = Array.isArray(op) ? op : [op];
       let baseline = timeline;
       let rebased = false;
@@ -321,12 +324,14 @@ export default function EditorPage() {
         setHistoryFuture([]);
         setProject(result.project);
         setTimeline(result.timeline);
+        setSaveState('saved');
         if (rebased) showToast('Edit applied to the latest timeline.');
         if (saveVersion) {
           const verRes = await apiFetch<{ versions: any[] }>(`/api/projects/${projectId}/versions`);
           setVersions(verRes.versions);
         }
       } catch (cause) {
+        setSaveState('error');
         showToast(cause instanceof Error ? cause.message : 'Operation rejected');
         const latest = await fetchLatest().catch(() => null);
         if (latest) {
@@ -334,6 +339,7 @@ export default function EditorPage() {
           setTimeline(latest.project.timeline);
           setHistoryPast([]);
           setHistoryFuture([]);
+          setSaveState('saved');
         }
       } finally {
         manualEditPending.current = false;
@@ -689,8 +695,14 @@ export default function EditorPage() {
             <h1 className="font-semibold text-sm truncate max-w-[240px]">{project.title}</h1>
             <p className="hidden text-[10px] uppercase tracking-[0.16em] text-[var(--text-muted)] sm:block">Studio workspace</p>
           </div>
-          <span className="hidden rounded-full border border-[var(--success)]/30 bg-[var(--success)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--success)] sm:inline">
-            Saved
+          <span className={`hidden rounded-full border px-2 py-0.5 text-[10px] font-medium sm:inline ${
+            saveState === 'saving'
+              ? 'border-[var(--warning)]/30 bg-[var(--warning)]/10 text-[var(--warning)]'
+              : saveState === 'error'
+                ? 'border-[var(--danger)]/30 bg-[var(--danger)]/10 text-[var(--danger)]'
+                : 'border-[var(--success)]/30 bg-[var(--success)]/10 text-[var(--success)]'
+          }`} role="status" aria-live="polite">
+            {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved'}
           </span>
           <span className="hidden sm:inline rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
             v{project.activeVersionNumber}
