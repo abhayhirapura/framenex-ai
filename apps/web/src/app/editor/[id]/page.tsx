@@ -39,6 +39,7 @@ import {
   getTimelineDurationTicks,
 } from '@framenex/timeline-engine';
 import { ThemeToggle } from '@/components/ThemeToggle';
+import { BrandLogo } from '@/components/Logo';
 import { PreviewMonitor } from '@/components/editor/PreviewMonitor';
 import { MulticamGrid } from '@/components/editor/MulticamGrid';
 import { BrandStudio } from '@/components/editor/BrandStudio';
@@ -670,19 +671,27 @@ export default function EditorPage() {
   const totalDurationTicks = getTimelineDurationTicks(timeline);
 
   return (
-    <div className="h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
+    <div data-testid="editor-workspace" className="editor-shell h-screen flex flex-col text-[var(--text-primary)] overflow-hidden">
       {/* Top Studio Toolbar */}
-      <header className="h-12 shrink-0 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 text-xs">
+      <header className="h-14 shrink-0 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]/95 px-3 text-xs shadow-[0_8px_24px_rgba(0,0,0,0.12)] backdrop-blur-xl">
         <div className="flex items-center gap-3 min-w-0">
+          <BrandLogo href="/dashboard" />
+          <span className="hidden h-5 w-px bg-[var(--border-subtle)] lg:block" />
           <Link
             href="/dashboard"
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+            className="hidden items-center gap-1 rounded-md px-2 py-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] lg:inline-flex"
           >
             <ArrowLeft className="h-4 w-4" />
             Projects
           </Link>
           <span className="h-4 w-px bg-[var(--border-subtle)]" />
-          <h1 className="font-semibold text-sm truncate max-w-[240px]">{project.title}</h1>
+          <div className="min-w-0">
+            <h1 className="font-semibold text-sm truncate max-w-[240px]">{project.title}</h1>
+            <p className="hidden text-[10px] uppercase tracking-[0.16em] text-[var(--text-muted)] sm:block">Studio workspace</p>
+          </div>
+          <span className="hidden rounded-full border border-[var(--success)]/30 bg-[var(--success)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--success)] sm:inline">
+            Saved
+          </span>
           <span className="hidden sm:inline rounded bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]">
             v{project.activeVersionNumber}
           </span>
@@ -737,10 +746,17 @@ export default function EditorPage() {
       </header>
 
       {/* Main Workspace Split */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden bg-black/10">
         {/* Left Media Bin */}
-        <aside className="w-56 xl:w-64 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] flex flex-col min-h-0">
-          <div className="p-3 border-b border-[var(--border-subtle)] space-y-2">
+        <aside className="editor-panel w-64 xl:w-72 shrink-0 border-r border-[var(--border-subtle)] flex flex-col min-h-0">
+          <div className="editor-panel-header border-b border-[var(--border-subtle)] px-3 pb-3 pt-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-muted)]">Assets</p>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">Build your timeline</p>
+              </div>
+              <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-1 text-[10px] text-[var(--text-muted)]">{mediaAssets.length} files</span>
+            </div>
             <label className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-3 py-2 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] cursor-pointer">
               {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               {uploading ? (uploadStage || 'Uploading…') : 'Upload Media'}
@@ -810,17 +826,36 @@ export default function EditorPage() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-            <BrandStudio timeline={timeline} onApply={handleApplyOp} />
-            <AvatarStudio key={projectId} projectId={projectId} onAdd={({ assetId, durationMs, title }) =>
-              addAssetToTimeline({ _id: assetId, originalFilename: title, kind: 'video' }, { startMs: 0, endMs: durationMs, durationMs })} />
-            <ReviewAccess key={`access-${projectId}`} projectId={projectId} />
-            <ReviewAccess key={`editor-access-${projectId}`} projectId={projectId} purpose="editor" />
-            <ReviewNotes key={`review-${projectId}`} projectId={projectId} tick={playheadTicks} seek={setPlayheadTicks} />
-            <WorkflowBuilder key={projectId} projectId={projectId} busy={aiBusy || queuedEditPending}
-              onPreview={handlePreviewReviewedPlan} onApply={handleApplyReviewedPlan} />
-            <PodcastStudio key={`podcast-${projectId}`} projectId={projectId} revision={project?.__v ?? 0}
-              onApply={handleApplyOp} seek={setPlayheadTicks} />
-            <DubbingStudio projectId={projectId} revision={project?.__v ?? 0} onComplete={refreshAfterDub} />
+            <details className="editor-collapsible overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]" open>
+              <summary className="flex cursor-pointer items-center justify-between px-3 py-2.5 text-xs font-semibold">
+                <span>AI & studio tools</span><span className="text-[10px] text-[var(--text-muted)]">Expand</span>
+              </summary>
+              <div className="space-y-2 p-2">
+                <BrandStudio timeline={timeline} onApply={handleApplyOp} />
+                <AvatarStudio key={projectId} projectId={projectId} onAdd={({ assetId, durationMs, title }) =>
+                  addAssetToTimeline({ _id: assetId, originalFilename: title, kind: 'video' }, { startMs: 0, endMs: durationMs, durationMs })} />
+                <WorkflowBuilder key={projectId} projectId={projectId} busy={aiBusy || queuedEditPending}
+                  onPreview={handlePreviewReviewedPlan} onApply={handleApplyReviewedPlan} />
+                <PodcastStudio key={`podcast-${projectId}`} projectId={projectId} revision={project?.__v ?? 0}
+                  onApply={handleApplyOp} seek={setPlayheadTicks} />
+                <DubbingStudio projectId={projectId} revision={project?.__v ?? 0} onComplete={refreshAfterDub} />
+              </div>
+            </details>
+            <details className="editor-collapsible overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+              <summary className="flex cursor-pointer items-center justify-between px-3 py-2.5 text-xs font-semibold">
+                <span>Review & collaboration</span><span className="text-[10px] text-[var(--text-muted)]">Share</span>
+              </summary>
+              <div className="space-y-2 p-2">
+                <ReviewAccess key={`access-${projectId}`} projectId={projectId} />
+                <ReviewAccess key={`editor-access-${projectId}`} projectId={projectId} purpose="editor" />
+                <ReviewNotes key={`review-${projectId}`} projectId={projectId} tick={playheadTicks} seek={setPlayheadTicks} />
+              </div>
+            </details>
+            <details className="editor-collapsible overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+              <summary className="flex cursor-pointer items-center justify-between px-3 py-2.5 text-xs font-semibold">
+                <span>Captions & capture</span><span className="text-[10px] text-[var(--text-muted)]">Import</span>
+              </summary>
+              <div className="space-y-2 p-2">
             <label className="block text-xs">
               Import captions (.srt or .vtt)
               <input type="file" accept=".srt,.vtt" className="mt-1 block w-full text-xs"
@@ -853,13 +888,15 @@ export default function EditorPage() {
               showToast('Screen recording added to media library');
             }} />
             <FootageSearch projectId={projectId} onAdd={addAssetToTimeline} />
+              </div>
+            </details>
             <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               Media Library ({mediaAssets.length})
             </p>
             {mediaAssets.map((asset) => (
               <div
                 key={asset._id}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2 space-y-1.5"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 shadow-sm space-y-1.5"
               >
                 <div className="flex items-center gap-2">
                   {asset.thumbnailStorageKey ? (
@@ -909,7 +946,7 @@ export default function EditorPage() {
 
         {/* Center Video Preview + Transport */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0">
-          <div ref={previewStageRef} className={`relative flex min-h-0 flex-1 flex-col ${isPreviewFullscreen ? 'bg-[var(--bg-canvas)]' : ''}`}>
+            <div ref={previewStageRef} className={`editor-preview-surface relative flex min-h-0 flex-1 flex-col ${isPreviewFullscreen ? 'bg-[var(--bg-canvas)]' : ''}`}>
             <button
               type="button"
               onClick={() => void togglePreviewFullscreen()}
@@ -957,7 +994,7 @@ export default function EditorPage() {
             />}
           </div>
           {/* Transport Bar */}
-          <div className="h-11 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 flex items-center justify-between text-xs">
+          <div className="h-14 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)]/95 px-4 flex items-center justify-between text-xs shadow-[0_-8px_24px_rgba(0,0,0,0.12)]">
             <div className="flex items-center gap-2">
               <button
                 type="button"

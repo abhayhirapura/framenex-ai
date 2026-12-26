@@ -20,10 +20,11 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Visual audit found and fixed narrow mobile landing-header wrapping
 - [x] Feature completeness audit classified implemented, provider-dependent, missing, and blocked requirements
 - [x] Timeline duplicate-clip operation implemented with ripple behavior and editor control
+- [x] Editor workspace visual hierarchy redesign: branded shell, collapsible tool groups, preview/transport surfaces, inspector and timeline styling
 
 ## In progress
 
-- [ ] Complete visual review of authenticated dashboard/editor with live data
+- [ ] Complete visual review of authenticated dashboard/editor with live data (CI coverage expanded for redesigned shell and duplicate action)
 - [x] Explicitly document the optional local `libass` test dependency
 - [ ] Add verified automatic deployment workflow for an authorized Azure target
 

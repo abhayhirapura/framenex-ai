@@ -30,12 +30,16 @@ test('register, create a project, and persist a timeline edit', async ({ page })
   await project.getByRole('button', { name: 'Open in Editor' }).click();
   await page.goto(base + '/dashboard');
   await expect(page.getByText('Browser edit acceptance', { exact: true })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Sort projects' })).toBeVisible();
   await page.getByRole('button', { name: 'Rename Browser edit acceptance' }).click();
   await page.getByRole('textbox', { name: 'Rename Browser edit acceptance' }).fill('Browser edit acceptance renamed');
   await page.getByRole('button', { name: 'Save project name' }).click();
   await expect(page.getByText('Browser edit acceptance renamed', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Browser edit acceptance renamed' }).click();
   await expect(page).toHaveURL(/\/editor\/[a-f0-9]{24}$/);
+  await expect(page.getByTestId('editor-workspace')).toBeVisible();
+  await expect(page.getByTestId('editor-inspector')).toBeVisible();
+  await expect(page.getByTestId('editor-timeline')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Fullscreen preview' })).toBeVisible();
   const saved = page.waitForResponse((response) =>
     response.request().method() === 'POST' && response.url().endsWith('/timeline/ops'));
@@ -43,5 +47,11 @@ test('register, create a project, and persist a timeline edit', async ({ page })
   expect((await saved).ok()).toBe(true);
   await page.reload();
   await expect(page.getByText('Your Title Here', { exact: true }).first()).toBeVisible();
+  const duplicate = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().endsWith('/timeline/ops'));
+  await page.getByRole('button', { name: 'Title Hook' }).first().click();
+  await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  expect((await duplicate).ok()).toBe(true);
+  await expect(page.getByRole('button', { name: 'Title Hook' })).toHaveCount(2);
   if (screenshots) await page.screenshot({ path: screenshots + '/editor.png', animations: 'disabled' });
 });
