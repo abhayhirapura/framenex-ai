@@ -239,6 +239,33 @@ function applyOperationToCopy(next: TimelineDocument, op: TimelineOperation): Ti
       return next;
     }
 
+    case 'DUPLICATE_CLIP': {
+      const source = next.clips.find((c) => c.id === op.clipId);
+      if (!source) throw new TimelineValidationError(`Clip not found: ${op.clipId}`);
+      assertTrackExistsAndUnlocked(next, source.trackId);
+      if (next.clips.some((c) => c.id === op.newClipId)) {
+        throw new TimelineValidationError(`Duplicate target clip ID already exists: ${op.newClipId}`);
+      }
+      const start = op.timelineStartTicks ?? source.timelineStartTicks + source.durationTicks;
+      const duplicate: TimelineClip = {
+        ...structuredClone(source),
+        id: op.newClipId,
+        timelineStartTicks: start,
+      };
+      assertClipBounds(duplicate);
+      if (op.ripple) {
+        for (const clip of next.clips) {
+          if (clip.trackId === source.trackId && clip.timelineStartTicks >= start) {
+            clip.timelineStartTicks += duplicate.durationTicks;
+          }
+        }
+      }
+      const insertAt = next.clips.findIndex((clip) => clip.trackId === source.trackId && clip.timelineStartTicks > start);
+      if (insertAt === -1) next.clips.push(duplicate);
+      else next.clips.splice(insertAt, 0, duplicate);
+      return next;
+    }
+
     case 'MOVE_CLIP': {
       const clip = next.clips.find((c) => c.id === op.clipId);
       if (!clip) throw new TimelineValidationError(`Clip not found: ${op.clipId}`);

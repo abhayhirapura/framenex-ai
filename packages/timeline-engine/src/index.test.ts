@@ -113,6 +113,41 @@ test('ADD_CLIP, SPLIT_CLIP, REORDER_CLIPS, and REMOVE_CLIP ripple behave determi
   assert.equal(doc.clips[0].timelineStartTicks, 0);
 });
 
+test('DUPLICATE_CLIP clones the clip and ripples later clips on the same track', () => {
+  const clip = {
+    id: 'clip-source',
+    trackId: 'track-video-1',
+    mediaAssetId: 'media-1',
+    kind: 'video' as const,
+    label: 'Source',
+    timelineStartTicks: 0,
+    durationTicks: 2 * TICKS_PER_SECOND,
+    sourceStartTicks: 0,
+    sourceDurationTicks: 2 * TICKS_PER_SECOND,
+    speed: 1,
+    reversed: false,
+    transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1, cropTop: 0, cropBottom: 0, cropLeft: 0, cropRight: 0 },
+    audio: { volume: 1, muted: false, fadeInTicks: 0, fadeOutTicks: 0, normalizeLoudness: false, denoise: false, pan: 0 },
+    colorGrade: { preset: 'none' as const, brightness: 0, contrast: 1, saturation: 1, warmth: 0, vignette: 0 },
+    transitionIn: { type: 'none' as const, durationTicks: 0 },
+    transitionOut: { type: 'none' as const, durationTicks: 0 },
+    keyframes: [],
+    groupId: null,
+  };
+  let doc = applyOperation(createDefaultTimeline(), { type: 'ADD_CLIP', clip });
+  doc = applyOperation(doc, {
+    type: 'ADD_CLIP',
+    clip: { ...clip, id: 'clip-later', timelineStartTicks: 2 * TICKS_PER_SECOND },
+  });
+  doc = applyOperation(doc, { type: 'DUPLICATE_CLIP', clipId: 'clip-source', newClipId: 'clip-copy', ripple: true });
+  const copy = doc.clips.find((item) => item.id === 'clip-copy')!;
+  const later = doc.clips.find((item) => item.id === 'clip-later')!;
+  assert.equal(copy.timelineStartTicks, 2 * TICKS_PER_SECOND);
+  assert.equal(copy.durationTicks, 2 * TICKS_PER_SECOND);
+  assert.equal(later.timelineStartTicks, 4 * TICKS_PER_SECOND);
+  assert.equal(copy.mediaAssetId, clip.mediaAssetId);
+});
+
 test('TRIM_CLIP rejects exceeding source duration', () => {
   let doc = createDefaultTimeline();
   doc = applyOperation(doc, {

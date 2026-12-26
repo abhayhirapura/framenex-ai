@@ -18,6 +18,8 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Live API, worker, render, upload, AI, and isolation acceptance passes in CI
 - [x] Playwright visual audit captured desktop/mobile landing, auth, legal, dashboard, and editor routes
 - [x] Visual audit found and fixed narrow mobile landing-header wrapping
+- [x] Feature completeness audit classified implemented, provider-dependent, missing, and blocked requirements
+- [x] Timeline duplicate-clip operation implemented with ripple behavior and editor control
 
 ## In progress
 
@@ -28,7 +30,7 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 ## Remaining product acceptance
 
 - [x] Exercise authenticated upload, editing, AI, persistence, and export against MongoDB/Redis/FFmpeg in CI
-- [ ] Verify every major editor control with Playwright (rename and fullscreen covered; remaining controls open)
+- [ ] Verify every major editor control with Playwright (rename, fullscreen, and duplicate engine coverage added; remaining controls open)
 - [x] Verify MP4 export, caption processing, signed media, and resumable uploads in CI
 - [ ] Add rollback-capable deployment verification
 - [ ] Confirm live deployment after Azure credentials are refreshed

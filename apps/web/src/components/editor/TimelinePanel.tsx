@@ -4,6 +4,7 @@ import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Copy,
   Eye,
   EyeOff,
   Lock,
@@ -176,6 +177,20 @@ export function TimelinePanel({
                 className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 hover:border-[var(--border-strong)] cursor-pointer"
               >
                 +0.5s
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyOp({
+                  type: 'DUPLICATE_CLIP',
+                  clipId: selectedClip.id,
+                  newClipId: `${selectedClip.id}-copy-${crypto.randomUUID().slice(0, 8)}`,
+                  ripple: true,
+                }, true, 'Duplicate Clip')}
+                title="Duplicate selected clip after the original"
+                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 hover:border-[var(--border-strong)] cursor-pointer"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Duplicate
               </button>
               <button
                 type="button"
