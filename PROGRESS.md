@@ -26,19 +26,21 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Azure wrapper corrected to discover existing VM checkout paths instead of assuming `/opt/framenex-ai`
 - [x] Added read-only Azure production topology inspector for existing Docker/artifact deployments
 - [x] Azure wrapper now fails locally unless the remote script emits an explicit health-verified success marker
+- [x] Native ARM64 systemd deployment implemented for `/opt/framenex` with staged builds, backups, rollback, service checks, and Caddy-preserving health verification
+- [x] Native deployment regression tests cover shell syntax, missing target configuration, revision pinning, and rollback safeguards
 
 ## In progress
 
 - [ ] Complete visual review of authenticated dashboard/editor with live data (CI coverage expanded for redesigned shell, duplicate action, and save status)
 - [x] Explicitly document the optional local `libass` test dependency
-- [ ] Verify automatic deployment workflow against an authorized Azure target
+- [ ] Verify native automatic deployment workflow against an authorized Azure target
 
 ## Remaining product acceptance
 
 - [x] Exercise authenticated upload, editing, AI, persistence, and export against MongoDB/Redis/FFmpeg in CI
 - [ ] Verify every major editor control with Playwright (rename, fullscreen, and duplicate engine coverage added; remaining controls open)
 - [x] Verify MP4 export, caption processing, signed media, and resumable uploads in CI
-- [ ] Add rollback-capable deployment verification
+- [x] Add rollback-capable native deployment verification
 - [ ] Confirm live deployment of latest main after the local Azure deployment command is executed
-- [ ] Identify the actual VM Compose/image/artifact layout from inspector output before first bootstrap
+- [x] Identify the actual VM native Node/systemd/Caddy layout before deployment bootstrap
 - [ ] Configure approved Azure/GitHub credentials if automatic push-to-VM deployment is desired (external operator action; no resources created)

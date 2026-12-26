@@ -27,8 +27,12 @@ jobs:
         env:
           AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
           AZURE_VM_NAME: ${{ secrets.AZURE_VM_NAME }}
-          FRAMENEX_APP_DIR: ${{ secrets.FRAMENEX_APP_DIR || '/opt/framenex-ai' }}
-          FRAMENEX_HEALTH_URL: ${{ secrets.FRAMENEX_HEALTH_URL || 'http://127.0.0.1' }}
+          FRAMENEX_APP_DIR: ${{ secrets.FRAMENEX_APP_DIR || '/opt/framenex' }}
+          FRAMENEX_PUBLIC_URL: ${{ secrets.FRAMENEX_PUBLIC_URL || 'https://framenex-student-pilot.eastasia.cloudapp.azure.com' }}
+          FRAMENEX_OWNER: ${{ secrets.FRAMENEX_OWNER || 'framenex' }}
+          FRAMENEX_OPERATOR: ${{ secrets.FRAMENEX_OPERATOR || 'framenexops' }}
+          FRAMENEX_SERVICE_UNITS: ${{ secrets.FRAMENEX_SERVICE_UNITS || 'framenex-web.service framenex-api.service framenex-worker.service' }}
+          FRAMENEX_EXPECTED_RELEASE_SHA: ${{ github.sha }}
           FRAMENEX_RELEASE_REF: ${{ inputs.release_ref || 'main' }}
         run: sh scripts/deploy-azure.sh
 
