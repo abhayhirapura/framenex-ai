@@ -8,6 +8,8 @@ import {
   ArrowLeft,
   History,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   Plus,
@@ -90,6 +92,7 @@ export default function EditorPage() {
   const router = useRouter();
   const manualEditPending = useRef(false);
   const versionsDialogRef = useRef<HTMLDialogElement>(null);
+  const previewStageRef = useRef<HTMLDivElement>(null);
 
   const [project, setProject] = useState<any>(null);
   const currentRevision = useRef<number>(-1);
@@ -134,6 +137,22 @@ export default function EditorPage() {
   const [shortsBusy, setShortsBusy] = useState(false);
   const [generatedShorts, setGeneratedShorts] = useState<any[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
+
+  useEffect(() => {
+    const syncFullscreen = () => setIsPreviewFullscreen(document.fullscreenElement === previewStageRef.current);
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
+
+  async function togglePreviewFullscreen() {
+    if (!previewStageRef.current) return;
+    if (document.fullscreenElement === previewStageRef.current) {
+      await document.exitFullscreen().catch(() => undefined);
+    } else {
+      await previewStageRef.current.requestFullscreen().catch(() => showToast('Fullscreen preview is unavailable in this browser'));
+    }
+  }
 
   const mediaMap = useMemo(() => {
     const m = new Map<string, MediaAssetItem>();
@@ -890,42 +909,53 @@ export default function EditorPage() {
 
         {/* Center Video Preview + Transport */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0">
-          {activePreview && (
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
-              <p>Plan preview{activePreview.omitsGeneratedMusic ? ' · Generated music is added on apply' : ''}</p>
-              <button type="button" className="underline" onClick={() => { setPlanPreview(null); setIsPlaying(false); setPlayheadTicks(0); }}>Close preview</button>
-            </div>
-          )}
-          {activeComparison && (
-            <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
-              <span>Compare timelines</span>
-              <button type="button" aria-pressed={activeComparison.mode === 'saved'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'saved' }); }}>Saved v{activeComparison.version}</button>
-              <button type="button" aria-pressed={activeComparison.mode === 'current'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'current' }); }}>Current edit</button>
-              <button type="button" aria-pressed={activeComparison.mode === 'both'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'both' }); }}>Side by side</button>
-              <button type="button" className="ml-auto underline" onClick={() => { setIsPlaying(false); setComparison(null); }}>Close comparison</button>
-            </div>
-          )}
-          {selectedClip?.kind === 'video' && !isPlaying && !activePreview && !activeComparison && (
-            <MulticamGrid timeline={timeline} clip={selectedClip} tick={playheadTicks}
-              onCut={(operation) => void handleApplyOp(operation, true, 'Switch camera angle')} />
-          )}
-          {activeComparison?.mode === 'both' ? (
-            <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-[var(--border-subtle)]" aria-label="Version comparison">
-              <section className="flex min-h-0 min-w-0 flex-col" aria-label="Saved timeline">
-                <p className="px-2 py-1 text-xs">Saved v{activeComparison.version}</p>
-                <PreviewMonitor timeline={activeComparison.timeline} playheadTicks={playheadTicks} isPlaying={isPlaying} playbackRate={playbackRate} muted />
-              </section>
-              <section className="flex min-h-0 min-w-0 flex-col" aria-label="Current timeline">
-                <p className="px-2 py-1 text-xs">Current edit · audio</p>
-                <PreviewMonitor timeline={timeline} playheadTicks={playheadTicks} isPlaying={isPlaying} playbackRate={playbackRate} />
-              </section>
-            </div>
-          ) : <PreviewMonitor
-            timeline={previewTimeline ?? timeline}
-            playheadTicks={playheadTicks}
-            isPlaying={isPlaying}
-            playbackRate={playbackRate}
-          />}
+          <div ref={previewStageRef} className={`relative flex min-h-0 flex-1 flex-col ${isPreviewFullscreen ? 'bg-[var(--bg-canvas)]' : ''}`}>
+            <button
+              type="button"
+              onClick={() => void togglePreviewFullscreen()}
+              aria-label={isPreviewFullscreen ? 'Exit fullscreen preview' : 'Enter fullscreen preview'}
+              title={isPreviewFullscreen ? 'Exit fullscreen preview (Esc)' : 'Fullscreen preview'}
+              className="absolute right-3 top-3 z-50 rounded-lg border border-[var(--border-subtle)] bg-black/60 p-2 text-white backdrop-blur hover:bg-black/80 cursor-pointer"
+            >
+              {isPreviewFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+            {activePreview && (
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
+                <p>Plan preview{activePreview.omitsGeneratedMusic ? ' · Generated music is added on apply' : ''}</p>
+                <button type="button" className="underline" onClick={() => { setPlanPreview(null); setIsPlaying(false); setPlayheadTicks(0); }}>Close preview</button>
+              </div>
+            )}
+            {activeComparison && (
+              <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border-subtle)] px-3 py-2 text-xs">
+                <span>Compare timelines</span>
+                <button type="button" aria-pressed={activeComparison.mode === 'saved'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'saved' }); }}>Saved v{activeComparison.version}</button>
+                <button type="button" aria-pressed={activeComparison.mode === 'current'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'current' }); }}>Current edit</button>
+                <button type="button" aria-pressed={activeComparison.mode === 'both'} className="underline" onClick={() => { setIsPlaying(false); setComparison({ ...activeComparison, mode: 'both' }); }}>Side by side</button>
+                <button type="button" className="ml-auto underline" onClick={() => { setIsPlaying(false); setComparison(null); }}>Close comparison</button>
+              </div>
+            )}
+            {selectedClip?.kind === 'video' && !isPlaying && !activePreview && !activeComparison && (
+              <MulticamGrid timeline={timeline} clip={selectedClip} tick={playheadTicks}
+                onCut={(operation) => void handleApplyOp(operation, true, 'Switch camera angle')} />
+            )}
+            {activeComparison?.mode === 'both' ? (
+              <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-[var(--border-subtle)]" aria-label="Version comparison">
+                <section className="flex min-h-0 min-w-0 flex-col" aria-label="Saved timeline">
+                  <p className="px-2 py-1 text-xs">Saved v{activeComparison.version}</p>
+                  <PreviewMonitor timeline={activeComparison.timeline} playheadTicks={playheadTicks} isPlaying={isPlaying} playbackRate={playbackRate} muted />
+                </section>
+                <section className="flex min-h-0 min-w-0 flex-col" aria-label="Current timeline">
+                  <p className="px-2 py-1 text-xs">Current edit · audio</p>
+                  <PreviewMonitor timeline={timeline} playheadTicks={playheadTicks} isPlaying={isPlaying} playbackRate={playbackRate} />
+                </section>
+              </div>
+            ) : <PreviewMonitor
+              timeline={previewTimeline ?? timeline}
+              playheadTicks={playheadTicks}
+              isPlaying={isPlaying}
+              playbackRate={playbackRate}
+            />}
+          </div>
           {/* Transport Bar */}
           <div className="h-11 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 flex items-center justify-between text-xs">
             <div className="flex items-center gap-2">
