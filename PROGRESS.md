@@ -21,12 +21,13 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Feature completeness audit classified implemented, provider-dependent, missing, and blocked requirements
 - [x] Timeline duplicate-clip operation implemented with ripple behavior and editor control
 - [x] Editor workspace visual hierarchy redesign: branded shell, collapsible tool groups, preview/transport surfaces, inspector and timeline styling
+- [x] Safe VM deployment transaction with health verification and automatic rollback hooks
 
 ## In progress
 
 - [ ] Complete visual review of authenticated dashboard/editor with live data (CI coverage expanded for redesigned shell and duplicate action)
 - [x] Explicitly document the optional local `libass` test dependency
-- [ ] Add verified automatic deployment workflow for an authorized Azure target
+- [ ] Verify automatic deployment workflow against an authorized Azure target
 
 ## Remaining product acceptance
 
@@ -35,3 +36,4 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Verify MP4 export, caption processing, signed media, and resumable uploads in CI
 - [ ] Add rollback-capable deployment verification
 - [ ] Confirm live deployment after Azure credentials are refreshed
+- [ ] Configure approved Azure/GitHub credentials (external blocker; no resources created)
