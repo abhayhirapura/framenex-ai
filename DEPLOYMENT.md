@@ -12,7 +12,26 @@ Steps:
 2. Run `npm install && npm run build`.
 3. Run `npm run dev` (starts `apps/api` on `:4000`, `apps/worker`, and `apps/web` on `:3000`).
 
-## 2. Docker Compose Deployment
+## 2. Native Azure ARM deployment
+
+The production VM uses the existing native Node.js installation, Redis, Caddy, and systemd units. It does not use Docker or Nginx. The production checkout is `/opt/framenex`; the deployment keeps `.env`, uploaded media, project data, Redis, Caddy configuration, and certificates in place while staging and building a verified release as the `framenex` user.
+
+From the repository checkout on the authenticated MacBook, run:
+
+```sh
+cd /Users/arjunsinghrajawat/Documents/Codex/2026-12-26/listen-x20-2/work/framenex-ai && \
+FRAMENEX_EXPECTED_RELEASE_SHA="$(git rev-parse main)" \
+AZURE_RESOURCE_GROUP=framenex-eastasia-pilot AZURE_VM_NAME=framenex-arm \
+FRAMENEX_APP_DIR=/opt/framenex FRAMENEX_RELEASE_REF=main \
+FRAMENEX_PUBLIC_URL=https://framenex-student-pilot.eastasia.cloudapp.azure.com \
+FRAMENEX_OWNER=framenex FRAMENEX_OPERATOR=framenexops \
+FRAMENEX_SERVICE_UNITS='framenex-web.service framenex-api.service framenex-worker.service' \
+sh scripts/deploy-azure.sh
+```
+
+The wrapper clones the requested ref on the VM, requires the remote script to emit `FRAMENEX_NATIVE_DEPLOYMENT_SUCCESS`, and exits non-zero for any missing marker even when Azure reports `ProvisioningState/succeeded`. The VM script checks the expected Git revision, available disk, sequential ARM-compatible build, service status, API/UI/Redis health, and public HTTPS before returning success. It backs up the prior application code and restores it with the same systemd services if activation or verification fails.
+
+## 3. Docker Compose Deployment (local/legacy reference)
 `infrastructure/docker-compose.yml` defines `mongodb`, `redis`, `api`, `worker`, and `web`.
 Note: In Linux Docker containers, set `VIDEO_ENCODER=libx264` (already configured in `docker-compose.yml`) since Apple `h264_videotoolbox` is macOS-only.
 
@@ -44,31 +63,11 @@ Compose starts the API and worker in production mode and requires a strong, uniq
 
 Container configuration has been statically checked. Container startup, proxy configuration and public HTTPS require a deployment environment.
 
-### Verified release deployment and rollback
+### Legacy Compose release deployment and rollback
 
-### Inspecting an existing VM before first bootstrap
+### Legacy Compose release deployment and rollback
 
-If the VM already serves FrameNex but has no checkout at the default path, run the read-only topology inspector before deploying:
-
-```sh
-cd /Users/arjunsinghrajawat/Documents/Codex/2026-12-26/listen-x20-2/work/framenex-ai
-AZURE_RESOURCE_GROUP=framenex-eastasia-pilot AZURE_VM_NAME=framenex-arm \
-  sh scripts/inspect-azure-production.sh
-```
-
-It reports running container images, Compose project labels and working directories, mount destinations, reverse-proxy configuration paths, systemd services, listeners, and candidate Compose files. It intentionally does not print environment values or secret-file contents. Use the reported Compose project and working directory for the first bootstrap so existing volumes and certificates remain attached to the same production stack.
-
-The repository now includes a conservative VM release transaction:
-
-```sh
-az login
-AZURE_RESOURCE_GROUP=<existing-resource-group> \
-AZURE_VM_NAME=<existing-vm-name> \
-FRAMENEX_RELEASE_REF=main \
-sh scripts/deploy-azure.sh
-```
-
-`scripts/deploy-azure.sh` invokes `infrastructure/deploy-on-vm.sh` through Azure Run Command. The VM script refuses a dirty checkout, records the current commit, fetches the requested ref, rebuilds Compose, checks both `/livez` and `/readyz`, and restores the previous commit plus Compose services if health verification fails. It emits `FRAMENEX_DEPLOYMENT_SUCCESS` only after health verification; the MacBook wrapper treats any Run Command response without that marker as a failed deployment, even if Azure reports the Run Command provisioning operation as succeeded. The wrapper first uses `FRAMENEX_APP_DIR` (default `/opt/framenex-ai`) and then discovers an existing checkout under `/srv`, `/var/www`, `/root`, or `/home/*`; it never creates or overwrites an unknown directory. It does not create resources, change NSG rules, or handle secrets. The target VM must already have Git, Docker Compose, the repository checkout, and the required `.env` in place.
+The older Compose transaction in `infrastructure/deploy-on-vm.sh` is retained for local/container experiments only. It is not the production deployment method for `framenex-arm`.
 
 ### GitHub Actions deployment
 
@@ -76,7 +75,7 @@ sh scripts/deploy-azure.sh
 
 - `AZURE_CREDENTIALS`: the JSON service-principal credential accepted by `azure/login`.
 - `AZURE_RESOURCE_GROUP` and `AZURE_VM_NAME`: the existing VM target.
-- Optional `FRAMENEX_APP_DIR` and `FRAMENEX_HEALTH_URL` if the defaults do not match the VM.
+- Optional `FRAMENEX_APP_DIR`, `FRAMENEX_PUBLIC_URL`, `FRAMENEX_OWNER`, `FRAMENEX_OPERATOR`, and `FRAMENEX_SERVICE_UNITS` if the defaults do not match the VM.
 
 When those required secrets are absent, the workflow reports a skipped deployment configuration and performs no Azure action. No credentials belong in the repository. The current execution environment remains blocked from live recovery until an operator completes `az login` or configures the approved GitHub secrets.
 

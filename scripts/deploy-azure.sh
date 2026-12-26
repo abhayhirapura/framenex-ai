@@ -1,38 +1,31 @@
 #!/usr/bin/env sh
 set -eu
 
-# One-command Azure VM deployment after `az login`.
-# Required environment: AZURE_RESOURCE_GROUP, AZURE_VM_NAME.
-# Optional: FRAMENEX_APP_DIR, FRAMENEX_HEALTH_URL, FRAMENEX_RELEASE_REF.
+# Native systemd deployment for the existing ARM VM. Docker and Nginx are not used.
 : "${AZURE_RESOURCE_GROUP:?Set AZURE_RESOURCE_GROUP before deploying}"
 : "${AZURE_VM_NAME:?Set AZURE_VM_NAME before deploying}"
 
-app_dir="${FRAMENEX_APP_DIR:-/opt/framenex-ai}"
+app_dir="${FRAMENEX_APP_DIR:-/opt/framenex}"
 release_ref="${FRAMENEX_RELEASE_REF:-main}"
-health_url="${FRAMENEX_HEALTH_URL:-http://127.0.0.1}"
+expected_sha="${FRAMENEX_EXPECTED_RELEASE_SHA:-$(git rev-parse --verify "$release_ref" 2>/dev/null || true)}"
+public_url="${FRAMENEX_PUBLIC_URL:-https://framenex-student-pilot.eastasia.cloudapp.azure.com}"
+owner_user="${FRAMENEX_OWNER:-framenex}"
+operator_user="${FRAMENEX_OPERATOR:-framenexops}"
+service_units="${FRAMENEX_SERVICE_UNITS:-framenex-web.service framenex-api.service framenex-worker.service}"
 
-case "$app_dir" in *[\"\'\;\&\|]*) echo "Unsafe FRAMENEX_APP_DIR" >&2; exit 2;; esac
-case "$release_ref" in *[\"\'\;\&\|]*) echo "Unsafe FRAMENEX_RELEASE_REF" >&2; exit 2;; esac
-case "$health_url" in *[\"\'\;\&\|]*) echo "Unsafe FRAMENEX_HEALTH_URL" >&2; exit 2;; esac
-case "$health_url" in http://*|https://*) ;; *) echo "FRAMENEX_HEALTH_URL must be a plain http(s) URL, without Markdown brackets" >&2; exit 2;; esac
+case "$app_dir$release_ref$expected_sha$public_url$owner_user$operator_user$service_units" in
+  *[\"\'\;\&\|]*) echo "Unsafe deployment argument" >&2; exit 2;;
+esac
+case "$public_url" in http://*|https://*) ;; *) echo "FRAMENEX_PUBLIC_URL must be a plain http(s) URL" >&2; exit 2;; esac
 
-# Azure Run Command runs on the VM as root, but existing installations may
-# have been checked out under /srv, /var/www, or an operator home directory.
-# Prefer the requested path, then discover an existing checkout without
-# creating or overwriting anything.
 remote_script="set -eu
-app_dir='$app_dir'
-if [ ! -d \"\$app_dir/.git\" ]; then
-  for candidate in /srv/framenex-ai /var/www/framenex-ai /root/framenex-ai /home/*/framenex-ai; do
-    if [ -d \"\$candidate/.git\" ]; then app_dir=\"\$candidate\"; break; fi
-  done
-fi
-if [ ! -d \"\$app_dir/.git\" ]; then
-  echo \"FrameNex repository checkout not found. Requested: $app_dir. Checked: /srv/framenex-ai, /var/www/framenex-ai, /root/framenex-ai, and /home/*/framenex-ai. Set FRAMENEX_APP_DIR to the existing checkout path.\" >&2
-  exit 21
-fi
-cd \"\$app_dir\"
-FRAMENEX_APP_DIR=\"\$app_dir\" FRAMENEX_RELEASE_REF='$release_ref' FRAMENEX_HEALTH_URL='$health_url' sh infrastructure/deploy-on-vm.sh"
+source_dir=\"\$(mktemp -d /tmp/framenex-native-source.XXXXXX)\"
+cleanup() { rm -rf \"\$source_dir\"; }
+trap cleanup EXIT
+command -v git >/dev/null 2>&1 || { echo 'git is required on the ARM VM for commit verification' >&2; exit 30; }
+git clone --depth 1 --branch '$release_ref' https://github.com/abhayhirapura/framenex-ai.git \"\$source_dir\"
+export FRAMENEX_EXPECTED_RELEASE_SHA='$expected_sha'
+FRAMENEX_APP_DIR='$app_dir' FRAMENEX_SOURCE_DIR=\"\$source_dir\" FRAMENEX_RELEASE_REF='$release_ref' FRAMENEX_PUBLIC_URL='$public_url' FRAMENEX_OWNER='$owner_user' FRAMENEX_OPERATOR='$operator_user' FRAMENEX_SERVICE_UNITS='$service_units' sh \"\$source_dir/infrastructure/deploy-native-on-vm.sh\""
 
 run_output="$(az vm run-command invoke \
   --resource-group "$AZURE_RESOURCE_GROUP" \
@@ -44,9 +37,6 @@ run_output="$(az vm run-command invoke \
 
 printf '%s\n' "$run_output"
 case "$run_output" in
-  *FRAMENEX_DEPLOYMENT_SUCCESS*) ;;
-  *)
-    echo "Azure Run Command completed without the FrameNex success marker; treating deployment as failed." >&2
-    exit 1
-    ;;
+  *FRAMENEX_NATIVE_DEPLOYMENT_SUCCESS*) ;;
+  *) echo "Azure Run Command did not report a health-verified native deployment; treating it as failed." >&2; exit 1;;
 esac

@@ -54,6 +54,8 @@ jobs:
           node --test --test-force-exit apps/api/dist/middleware/signedMedia.test.js
           node --test --test-force-exit apps/api/dist/storage/privateObjectStorage.test.js
           node --test --test-force-exit apps/api/dist/storage/uploadSessions.test.js
+      - name: Test native deployment safeguards
+        run: node --test tests/deployment-native.test.mjs
       - name: Install Chromium for browser acceptance
         run: npx --no-install playwright install --with-deps chromium
       - name: Build local Whisper for spoken acceptance fixtures
