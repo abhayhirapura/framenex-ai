@@ -44,6 +44,30 @@ Compose starts the API and worker in production mode and requires a strong, uniq
 
 Container configuration has been statically checked. Container startup, proxy configuration and public HTTPS require a deployment environment.
 
+### Verified release deployment and rollback
+
+The repository now includes a conservative VM release transaction:
+
+```sh
+az login
+AZURE_RESOURCE_GROUP=<existing-resource-group> \
+AZURE_VM_NAME=<existing-vm-name> \
+FRAMENEX_RELEASE_REF=main \
+sh scripts/deploy-azure.sh
+```
+
+`scripts/deploy-azure.sh` invokes `infrastructure/deploy-on-vm.sh` through Azure Run Command. The VM script refuses a dirty checkout, records the current commit, fetches the requested ref, rebuilds Compose, checks both `/livez` and `/readyz`, and restores the previous commit plus Compose services if health verification fails. It does not create resources, change NSG rules, or handle secrets. The target VM must already have Git, Docker Compose, the repository checkout at `FRAMENEX_APP_DIR` (default `/opt/framenex-ai`), and the required `.env` in place.
+
+### GitHub Actions deployment
+
+`.github/workflows/deploy.yml` runs after successful pushes to `main` or manually through `workflow_dispatch`. Set the repository variable `AZURE_DEPLOYMENT_ENABLED=true` only after configuring these secrets for the authorized existing Azure target:
+
+- `AZURE_CREDENTIALS`: the JSON service-principal credential accepted by `azure/login`.
+- `AZURE_RESOURCE_GROUP` and `AZURE_VM_NAME`: the existing VM target.
+- Optional `FRAMENEX_APP_DIR` and `FRAMENEX_HEALTH_URL` if the defaults do not match the VM.
+
+When those required secrets are absent, the workflow reports a skipped deployment configuration and performs no Azure action. No credentials belong in the repository. The current execution environment remains blocked from live recovery until an operator completes `az login` or configures the approved GitHub secrets.
+
 ### Free-tier pilot
 
 The best fit identified for the current stack is one OCI Always Free Ampere A1 VM running Compose, subject to home-region capacity. OCI currently lists 1,500 OCPU-hours and 9,000 GB-hours per month on A1, equivalent to 2 OCPUs and 12 GB of RAM for a free tenancy. Boot and data volumes share a 200 GB Always Free block-volume allowance. Idle instances can be reclaimed. Keep resource selections within the Always Free limits and retain backups independent of the VM. [OCI Always Free limits](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm)
