@@ -44,7 +44,14 @@ jobs:
       - name: Test timeline engine
         run: npm run test --workspace=@framenex/timeline-engine
       - name: Test API
-        run: node --test --test-force-exit apps/api/dist
+        run: |
+          node --test --test-force-exit apps/api/dist/config/env.test.js
+          node --test --test-force-exit apps/api/dist/middleware/aiBudget.test.js
+          node --test --test-force-exit apps/api/dist/middleware/auth.test.js
+          node --test --test-force-exit apps/api/dist/middleware/byteRange.test.js
+          node --test --test-force-exit apps/api/dist/middleware/signedMedia.test.js
+          node --test --test-force-exit apps/api/dist/storage/privateObjectStorage.test.js
+          node --test --test-force-exit apps/api/dist/storage/uploadSessions.test.js
       - name: Install Chromium for browser acceptance
         run: npx --no-install playwright install --with-deps chromium
       - name: Build local Whisper for spoken acceptance fixtures
