@@ -45,6 +45,7 @@ test('register, create a project, and persist a timeline edit', async ({ page })
     response.request().method() === 'POST' && response.url().endsWith('/timeline/ops'));
   await page.getByRole('button', { name: 'Add Text Overlay', exact: true }).click();
   expect((await saved).ok()).toBe(true);
+  await expect(page.getByRole('status')).toContainText('Saved');
   await page.reload();
   await expect(page.getByText('Your Title Here', { exact: true }).first()).toBeVisible();
   const duplicate = page.waitForResponse((response) =>
