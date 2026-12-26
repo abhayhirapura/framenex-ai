@@ -23,6 +23,7 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Editor workspace visual hierarchy redesign: branded shell, collapsible tool groups, preview/transport surfaces, inspector and timeline styling
 - [x] Safe VM deployment transaction with health verification and automatic rollback hooks
 - [x] Live public visual/HTTP audit: landing, auth, legal, livez, readyz, and protected-route redirects verified without console or request failures
+- [x] Azure wrapper corrected to discover existing VM checkout paths instead of assuming `/opt/framenex-ai`
 
 ## In progress
 

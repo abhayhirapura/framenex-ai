@@ -56,7 +56,7 @@ FRAMENEX_RELEASE_REF=main \
 sh scripts/deploy-azure.sh
 ```
 
-`scripts/deploy-azure.sh` invokes `infrastructure/deploy-on-vm.sh` through Azure Run Command. The VM script refuses a dirty checkout, records the current commit, fetches the requested ref, rebuilds Compose, checks both `/livez` and `/readyz`, and restores the previous commit plus Compose services if health verification fails. It does not create resources, change NSG rules, or handle secrets. The target VM must already have Git, Docker Compose, the repository checkout at `FRAMENEX_APP_DIR` (default `/opt/framenex-ai`), and the required `.env` in place.
+`scripts/deploy-azure.sh` invokes `infrastructure/deploy-on-vm.sh` through Azure Run Command. The VM script refuses a dirty checkout, records the current commit, fetches the requested ref, rebuilds Compose, checks both `/livez` and `/readyz`, and restores the previous commit plus Compose services if health verification fails. The wrapper first uses `FRAMENEX_APP_DIR` (default `/opt/framenex-ai`) and then discovers an existing checkout under `/srv`, `/var/www`, `/root`, or `/home/*`; it never creates or overwrites an unknown directory. It does not create resources, change NSG rules, or handle secrets. The target VM must already have Git, Docker Compose, the repository checkout, and the required `.env` in place.
 
 ### GitHub Actions deployment
 
