@@ -212,6 +212,13 @@ export const TimelineOperationSchema = z.discriminatedUnion('type', [
     clip: TimelineClipSchema,
   }),
   z.object({
+    type: z.literal('DUPLICATE_CLIP'),
+    clipId: z.string().min(1),
+    newClipId: z.string().min(1),
+    timelineStartTicks: z.number().int().min(0).optional(),
+    ripple: z.boolean().default(true),
+  }),
+  z.object({
     type: z.literal('MOVE_CLIP'),
     clipId: z.string().min(1),
     timelineStartTicks: z.number().int().min(0),
