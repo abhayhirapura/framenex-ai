@@ -38,7 +38,7 @@ jobs:
       - name: Build monorepo
         run: npm run build
       - name: Run unit & media engine tests
-        run: npm test
+        run: npm run test --workspaces --if-present
       - name: Install Chromium for browser acceptance
         run: npx --no-install playwright install --with-deps chromium
       - name: Build local Whisper for spoken acceptance fixtures
