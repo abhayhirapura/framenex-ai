@@ -1,6 +1,10 @@
 'use client';
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+// Production deployments normally put Next.js and the API behind the same
+// reverse proxy. Keeping the fallback relative prevents a deployed browser
+// from accidentally calling its own localhost when the build arg is omitted.
+export const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:4000');
 
 export function getStoredToken(): string | null {
   if (typeof window === 'undefined') return null;

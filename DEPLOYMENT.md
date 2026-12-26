@@ -16,6 +16,14 @@ Steps:
 `infrastructure/docker-compose.yml` defines `mongodb`, `redis`, `api`, `worker`, and `web`.
 Note: In Linux Docker containers, set `VIDEO_ENCODER=libx264` (already configured in `docker-compose.yml`) since Apple `h264_videotoolbox` is macOS-only.
 
+### Reverse proxy and timeout recovery
+
+The application services intentionally bind to loopback in Compose. Public traffic must terminate at a host reverse proxy; otherwise an Azure public IP or DNS name will time out even when the containers are healthy. Install Nginx on the VM and copy `infrastructure/nginx/framenex.conf` to `/etc/nginx/conf.d/framenex.conf`, then run `nginx -t && systemctl reload nginx`.
+
+The proxy forwards `/api/*`, `/livez`, `/readyz`, and Socket.IO upgrades to the API, and all other routes to Next.js. Open only ports 80/443 in the Azure NSG and host firewall. Verify the stack with `sh infrastructure/framenex-healthcheck.sh` from the VM and then check the public hostname. Do not expose MongoDB or Redis.
+
+For HTTPS, add the certificate-managed `listen 443 ssl` block to the same server configuration and redirect port 80 to HTTPS. Set `CORS_ORIGIN` to the exact public web origin and rebuild the web image with `NEXT_PUBLIC_API_URL` set to the public API origin.
+
 ### Private S3 export storage
 
 Set `STORAGE_DRIVER=s3`, `AWS_REGION` and `S3_EXPORT_BUCKET` on both API and render worker. The AWS SDK uses its standard credential chain. Scope credentials to the private export prefix and grant multipart upload, download and cleanup permissions. For an S3-compatible service, set `S3_ENDPOINT` and `S3_FORCE_PATH_STYLE` when required. Production endpoints require HTTPS. Keep the bucket private and configure expiry for incomplete multipart uploads. Existing local exports and source media continue using the shared filesystem. Live bucket integration has not been executed.
