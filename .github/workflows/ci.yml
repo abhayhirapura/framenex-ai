@@ -84,7 +84,7 @@ jobs:
           api=$!
           node apps/worker/dist/index.js > "$RUNNER_TEMP/framenex-worker.log" 2>&1 &
           worker=$!
-          (cd apps/web && exec node ../../node_modules/next/dist/bin/next start --hostname 127.0.0.1) > "$RUNNER_TEMP/framenex-web.log" 2>&1 &
+          (cd apps/web && NEXT_PUBLIC_API_URL="$API_URL" exec node ../../node_modules/next/dist/bin/next start --hostname 127.0.0.1) > "$RUNNER_TEMP/framenex-web.log" 2>&1 &
           web=$!
           trap 'kill "$api" "$worker" "$web" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 60); do
