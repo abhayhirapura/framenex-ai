@@ -28,7 +28,15 @@ test('register, create a project, and persist a timeline edit', async ({ page })
   const project = page.getByRole('dialog', { name: 'Create New Project' });
   await project.getByLabel('Project Title').fill('Browser edit acceptance');
   await project.getByRole('button', { name: 'Open in Editor' }).click();
+  await page.goto(base + '/dashboard');
+  await expect(page.getByText('Browser edit acceptance', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Rename Browser edit acceptance' }).click();
+  await page.getByRole('textbox', { name: 'Rename Browser edit acceptance' }).fill('Browser edit acceptance renamed');
+  await page.getByRole('button', { name: 'Save project name' }).click();
+  await expect(page.getByText('Browser edit acceptance renamed', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Browser edit acceptance renamed' }).click();
   await expect(page).toHaveURL(/\/editor\/[a-f0-9]{24}$/);
+  await expect(page.getByRole('button', { name: 'Fullscreen preview' })).toBeVisible();
   const saved = page.waitForResponse((response) =>
     response.request().method() === 'POST' && response.url().endsWith('/timeline/ops'));
   await page.getByRole('button', { name: 'Add Text Overlay', exact: true }).click();

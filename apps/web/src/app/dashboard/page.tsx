@@ -5,11 +5,13 @@ import { useRouter } from 'next/navigation';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
+  CheckCircle2,
   Copy,
   Film,
   Folder,
   LogOut,
   Palette,
+  Pencil,
   Plus,
   RotateCcw,
   Scissors,
@@ -105,6 +107,8 @@ export default function DashboardPage() {
   const [newAspect, setNewAspect] = useState<'16:9' | '9:16' | '1:1' | '4:5' | '21:9'>('16:9');
   const [newFolder, setNewFolder] = useState('General');
   const [creating, setCreating] = useState(false);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
 
   // Brand kits
   const [brandKits, setBrandKits] = useState<Array<{ _id: string; name: string; primaryColor: string; accentColor: string; fontFamily: string }>>([]);
@@ -191,6 +195,21 @@ export default function DashboardPage() {
   async function duplicateProject(id: string) {
     await apiFetch(`/api/projects/${id}/duplicate`, { method: 'POST' });
     loadDashboard();
+  }
+
+  async function renameProject(project: ProjectItem) {
+    const title = renameValue.trim();
+    if (!title || title === project.title) {
+      setRenamingId(null);
+      return;
+    }
+    try {
+      await apiFetch(`/api/projects/${project._id}`, { method: 'PATCH', body: JSON.stringify({ title }) });
+      setRenamingId(null);
+      await loadDashboard();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to rename project');
+    }
   }
 
   async function trashOrDelete(p: ProjectItem) {
@@ -514,9 +533,24 @@ export default function DashboardPage() {
                         <ProjectThumbnail project={p} />
                         <div>
                           <div className="flex items-start justify-between gap-2">
-                            <Link href={`/editor/${p._id}`} className="font-semibold text-sm hover:text-[var(--accent-hover)] line-clamp-1">
-                              {p.title}
-                            </Link>
+                            {renamingId === p._id ? (
+                              <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); void renameProject(p); }}>
+                                <input
+                                  autoFocus
+                                  aria-label={`Rename ${p.title}`}
+                                  value={renameValue}
+                                  onChange={(event) => setRenameValue(event.target.value)}
+                                  maxLength={120}
+                                  className="min-w-0 flex-1 rounded border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 py-1 text-sm"
+                                />
+                                <button type="submit" aria-label="Save project name" className="rounded p-1 text-[var(--success)] hover:bg-[var(--bg-elevated)] cursor-pointer"><CheckCircle2 className="h-4 w-4" /></button>
+                                <button type="button" aria-label="Cancel rename" onClick={() => setRenamingId(null)} className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-elevated)] cursor-pointer">×</button>
+                              </form>
+                            ) : (
+                              <Link href={`/editor/${p._id}`} className="min-w-0 font-semibold text-sm hover:text-[var(--accent-hover)] line-clamp-1">
+                                {p.title}
+                              </Link>
+                            )}
                             <button
                               type="button"
                               onClick={() => toggleFavorite(p)}
@@ -526,8 +560,19 @@ export default function DashboardPage() {
                               <Star className={`h-4 w-4 ${p.isFavorite ? 'fill-yellow-400 text-yellow-400' : ''}`} />
                             </button>
                           </div>
+                          {renamingId !== p._id && (
+                            <button
+                              type="button"
+                              onClick={() => { setRenamingId(p._id); setRenameValue(p.title); }}
+                              title="Rename project"
+                              aria-label={`Rename ${p.title}`}
+                              className="mt-2 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              <Pencil className="h-3 w-3" /> Rename
+                            </button>
+                          )}
                           <p className="mt-1 text-xs text-[var(--text-muted)]">
-                            {p.aspectRatio} • {p.mode.replace('_', ' ')} • v{p.activeVersionNumber}
+                            {p.aspectRatio} • {p.mode.replace('_', ' ')} • v{p.activeVersionNumber} • {new Date(p.updatedAt).toLocaleDateString()}
                           </p>
                           {p.description && (
                             <p className="mt-2 text-xs text-[var(--text-secondary)] line-clamp-2">{p.description}</p>
