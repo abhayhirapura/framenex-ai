@@ -16,6 +16,7 @@ This audit reflects the current `main` branch and the CI evidence available on 2
 | MP4 rendering, export jobs, cancellation, retry and QA | Live acceptance covers export, cancellation/retry, FFmpeg output and media security. |
 | AI silence removal, captions, prompt-to-video and Shorts pipeline | Live CI acceptance covers these workflows using configured local providers and deterministic fallbacks. |
 | Responsive landing/auth rendering and editor fullscreen control | Playwright route audit at 1440px/390px; browser test asserts fullscreen control visibility. |
+| Live public edge availability | Supplied Azure hostname returned HTTP 200 for `/livez`, `/readyz`, `/auth`, and the public Playwright route sweep reported no console or failed-request errors. |
 
 ## Partially working or provider-dependent
 
@@ -34,9 +35,9 @@ This audit reflects the current `main` branch and the CI evidence available on 2
 | Requirement | Status |
 | --- | --- |
 | External generative video/image integrations | Not implemented as a verified feature; provider credentials and cost controls would be required. |
-| Automatic Azure deployment and live recovery | Blocked by unavailable Azure login. The repository contains Compose, Nginx, health-check and deployment instructions, but no VM mutation was performed. |
+| Automatic Azure deployment and live recovery | Deployment and rollback scripts are implemented and syntax-checked. Live latest-main deployment still requires the user to execute the supplied local MacBook command with Azure CLI credentials. |
 | Rollback-capable deployment verification | Not configured because the authorized VM target, deployment credentials and rollback storage are unavailable. |
-| Full authenticated visual audit of dashboard/editor | CI browser acceptance covers the core flow; local static audit redirects protected routes to login because MongoDB/Redis are not available in this environment. |
+| Full authenticated visual audit of dashboard/editor | CI browser acceptance covers the dedicated ephemeral test account and core flow; this remote environment has no reusable production credentials, so the live browser sweep intentionally verifies protected redirects rather than signing into a real account. |
 
 ## Next implementation targets
 

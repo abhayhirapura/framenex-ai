@@ -22,10 +22,11 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [x] Timeline duplicate-clip operation implemented with ripple behavior and editor control
 - [x] Editor workspace visual hierarchy redesign: branded shell, collapsible tool groups, preview/transport surfaces, inspector and timeline styling
 - [x] Safe VM deployment transaction with health verification and automatic rollback hooks
+- [x] Live public visual/HTTP audit: landing, auth, legal, livez, readyz, and protected-route redirects verified without console or request failures
 
 ## In progress
 
-- [ ] Complete visual review of authenticated dashboard/editor with live data (CI coverage expanded for redesigned shell and duplicate action)
+- [ ] Complete visual review of authenticated dashboard/editor with live data (CI coverage expanded for redesigned shell, duplicate action, and save status)
 - [x] Explicitly document the optional local `libass` test dependency
 - [ ] Verify automatic deployment workflow against an authorized Azure target
 
@@ -35,5 +36,5 @@ This checklist is the handoff state for the autonomous upgrade loop. Update it a
 - [ ] Verify every major editor control with Playwright (rename, fullscreen, and duplicate engine coverage added; remaining controls open)
 - [x] Verify MP4 export, caption processing, signed media, and resumable uploads in CI
 - [ ] Add rollback-capable deployment verification
-- [ ] Confirm live deployment after Azure credentials are refreshed
-- [ ] Configure approved Azure/GitHub credentials (external blocker; no resources created)
+- [ ] Confirm live deployment of latest main after the local Azure deployment command is executed
+- [ ] Configure approved Azure/GitHub credentials if automatic push-to-VM deployment is desired (external operator action; no resources created)
